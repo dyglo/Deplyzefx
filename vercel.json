@@ -25,7 +25,34 @@
       ]
     },
     {
-      "source": "/VELA-(LICENSE|NOTICE)(?:\\.txt)?",
+      "source": "/VELA-LICENSE",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/VELA-LICENSE.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/VELA-NOTICE",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/VELA-NOTICE.txt",
       "headers": [
         {
           "key": "Content-Type",
@@ -57,7 +84,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|VELA-LICENSE|VELA-NOTICE|favicon\\.(?:svg|png)).*)",
+      "source": "/((?!api/|assets/|VELA-LICENSE|VELA-NOTICE|favicon\\.svg|favicon\\.png).*)",
       "destination": "/index.html"
     }
   ]
