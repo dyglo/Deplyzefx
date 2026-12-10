@@ -1,0 +1,17 @@
+src-tauri/
+node_modules/
+dist/
+.work/
+.git/
+.vercel/
+.env
+.env.*
+!.env.example
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+design/
+docs/
