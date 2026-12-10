@@ -13,5 +13,4 @@ dist/
 *.db-wal
 *.sqlite
 *.sqlite3
-design/
 docs/
