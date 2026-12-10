@@ -1,4 +1,4 @@
-import { handleAiQuantRequest } from './_ai-quant-core';
+import { handleAiQuantRequest } from './_ai-quant-core.js';
 
 export async function GET(request: Request): Promise<Response> {
   return handleAiQuantRequest(request, process.env, fetch);
