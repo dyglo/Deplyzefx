@@ -19,12 +19,29 @@ export type ChartExtras = {
   volume: { visible: boolean; upColor: string; downColor: string; heightPct: number };
   crosshair: 'both' | 'vertical' | 'horizontal' | 'hidden';
 };
+const LEGACY_VOLUME_UP = '#8a746e';
+const LEGACY_VOLUME_DOWN = '#c16f61';
+
 export const defaultExtras: ChartExtras = {
   drawingTools: defaultDrawingTools(),
   theme: 'dark',
-  volume: { visible: true, upColor: '#8a746e', downColor: '#c16f61', heightPct: 20 },
+  volume: { visible: true, upColor: '#089981', downColor: '#F23645', heightPct: 20 },
   crosshair: 'both',
 };
+
+export function upgradeLegacyVolumeColors(volume: ChartExtras['volume']): ChartExtras['volume'] {
+  if (
+    volume.upColor.toLowerCase() === LEGACY_VOLUME_UP &&
+    volume.downColor.toLowerCase() === LEGACY_VOLUME_DOWN
+  ) {
+    return {
+      ...volume,
+      upColor: defaultExtras.volume.upColor,
+      downColor: defaultExtras.volume.downColor,
+    };
+  }
+  return volume;
+}
 export type Preferences = { version: 1; config: unknown; extras: ChartExtras };
 export function readPreferences(storage: Pick<Storage, 'getItem'>): Preferences | undefined {
   try {
@@ -43,9 +60,9 @@ export function readPreferences(storage: Pick<Storage, 'getItem'>): Preferences 
       drawingTools: readDrawingTools(saved.extras?.drawingTools),
       theme: saved.extras?.theme === 'light' ? 'light' : 'dark',
       crosshair: ['both', 'vertical', 'horizontal', 'hidden'].includes(saved.extras?.crosshair) ? saved.extras.crosshair : 'both',
-      volume: { visible: typeof v?.visible === 'boolean' ? v.visible : true,
+      volume: upgradeLegacyVolumeColors({ visible: typeof v?.visible === 'boolean' ? v.visible : true,
         upColor: color(v?.upColor, defaultExtras.volume.upColor), downColor: color(v?.downColor, defaultExtras.volume.downColor),
-        heightPct: typeof v?.heightPct === 'number' && Number.isFinite(v.heightPct) ? Math.max(5, Math.min(50, v.heightPct)) : 20 },
+        heightPct: typeof v?.heightPct === 'number' && Number.isFinite(v.heightPct) ? Math.max(5, Math.min(50, v.heightPct)) : 20 }),
     } };
   } catch { return; }
 }
@@ -53,3 +70,91 @@ export function writePreferences(storage: Pick<Storage, 'setItem'>, config: Char
   try { storage.setItem(preferenceKey, JSON.stringify({ version: 1, config, extras })); return true; }
   catch { return false; }
 }
+
+export type CellStateSeed = {
+  symbol?: string;
+  provider?: string;
+  timeframe?: string;
+  priceStyle?: string;
+  bars?: number;
+  session?: string;
+  rendererConfig?: unknown;
+  indicators?: {
+    natives: Array<{ type: string; inputs?: Record<string, unknown>; hidden?: boolean }>;
+    manifest: unknown[];
+  };
+  watermark?: boolean;
+  replayWatermark?: boolean;
+  indicatorTitles?: boolean;
+  indicatorValues?: boolean;
+  statuslineParts?: Record<string, boolean>;
+};
+
+export type ActiveChartSnapshot = {
+  symbol?: string;
+  provider?: string;
+  timeframe?: string;
+  priceStyle?: string;
+  bars?: number;
+  session?: string;
+  watermark?: boolean;
+  replayWatermark?: boolean;
+  indicatorTitles?: boolean;
+  indicatorValues?: boolean;
+  statuslineParts?: Record<string, boolean>;
+};
+
+export function createInheritedCellSeed(
+  activeSnapshot: ActiveChartSnapshot,
+  activeConfig: ChartConfig,
+  activeExtras: ChartExtras
+): { seed: CellStateSeed; extras: ChartExtras } {
+  const clonedConfig = structuredClone(activeConfig);
+  const clonedExtras = structuredClone(activeExtras);
+  const { visible, ...volumeInputs } = clonedExtras.volume;
+
+  const seed: CellStateSeed = {
+    symbol: activeSnapshot.symbol || 'BINANCE:BTCUSDT',
+    provider: activeSnapshot.provider || 'binance',
+    timeframe: activeSnapshot.timeframe || '60',
+    priceStyle: activeSnapshot.priceStyle || (isChartStyle(clonedConfig.series?.style) ? clonedConfig.series.style : 'candles'),
+    bars: activeSnapshot.bars ?? 500,
+    session: activeSnapshot.session ?? 'regular',
+    rendererConfig: clonedConfig,
+    indicators: {
+      natives: [
+        {
+          type: 'volume',
+          inputs: volumeInputs,
+          hidden: !visible,
+        },
+      ],
+      manifest: [],
+    },
+    watermark: activeSnapshot.watermark,
+    replayWatermark: activeSnapshot.replayWatermark,
+    indicatorTitles: activeSnapshot.indicatorTitles,
+    indicatorValues: activeSnapshot.indicatorValues,
+    statuslineParts: activeSnapshot.statuslineParts ? structuredClone(activeSnapshot.statuslineParts) : undefined,
+  };
+
+  return { seed, extras: clonedExtras };
+}
+
+export function syncWorkspaceThemeExtras(
+  cellExtrasById: Record<string, ChartExtras>,
+  knownCellIds: string[],
+  nextTheme: AppTheme
+): Record<string, ChartExtras> {
+  const updated: Record<string, ChartExtras> = {};
+  for (const [id, extra] of Object.entries(cellExtrasById)) {
+    updated[id] = { ...extra, theme: nextTheme };
+  }
+  for (const id of knownCellIds) {
+    if (!updated[id]) {
+      updated[id] = { ...structuredClone(defaultExtras), theme: nextTheme };
+    }
+  }
+  return updated;
+}
+

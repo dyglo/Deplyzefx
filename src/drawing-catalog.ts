@@ -2,7 +2,7 @@ import { defaultToolbar, drawingTypes, type DrawingTypeKey } from '@luxalgo/vela
 import { isCustomDrawingType } from './custom-drawing-tools.ts';
 
 const customGroupTargets: Record<string, string> = {
-  lines: 'lines-channels-pitchforks', patterns: 'patterns-waves-harmonics', measure: 'measurements',
+  lines: 'lines-channels-pitchforks', fib: 'fibonacci-gann', patterns: 'patterns-waves-harmonics', measure: 'measurements',
   shapes: 'brushes-arrows-shapes', annotations: 'text'
 };
 const customTools = drawingTypes().filter(tool => isCustomDrawingType(tool.type));

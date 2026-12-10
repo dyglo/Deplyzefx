@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { drawingTypes } from '@luxalgo/vela/plugin';
 import { drawingGroups, drawingCatalog, defaultDrawingTools, readDrawingTools, groupTool, clampToolbarPosition } from './drawing-catalog.ts';
+import { customToolType } from './custom-drawing-tools.ts';
+import designIcons from '../design/tool-icons.json' with { type: 'json' };
 
 test('grouped catalog exposes every registered drawing exactly once, with engine icons', () => {
   const tools = drawingGroups.flatMap(group => group.tools);
@@ -34,5 +36,58 @@ test('favorites bar remains inside the chart after resize and with many tools', 
       assert.ok(position.left >= 8 && position.left + barWidth <= width - 8);
       assert.ok(position.top >= 8 && position.top + 34 <= height - 8);
     }
+  }
+});
+
+test('every tool in tool-icons.json resolves to a registered functional drawing type with zero disabled items', () => {
+  const plainLabel = label => label.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/\?+$/, '').trim();
+  const labelKey = label => plainLabel(label).replace(/&/g, ' and ').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const nativeAliases = {
+    regressiontrend: 'regressionchannel', fibtimezone: 'fibtimezones',
+    gannsquarefixed: 'gannsquare', cypherpattern: 'cypher',
+    elliottimpulsewave12345: 'elliottimpulse', longposition: 'position',
+    shortposition: 'position', pricerange: 'datepricerange', daterange: 'datepricerange',
+    flagmark: 'flagmark', iconmarker: 'iconstamp',
+  };
+  const catalogByLabel = new Map();
+  for (const group of drawingGroups) {
+    for (const tool of group.tools) {
+      const k = labelKey(tool.label);
+      catalogByLabel.set(k, [...(catalogByLabel.get(k) ?? []), tool.type]);
+    }
+  }
+  const registered = new Map(drawingTypes().map(meta => [meta.type, meta]));
+  const unresolved = [];
+  for (const [groupName, entries] of Object.entries(designIcons)) {
+    for (const entry of entries) {
+      const text = plainLabel(entry.label);
+      const key = labelKey(text);
+      const ids = catalogByLabel.get(key) ?? [];
+      const resolvedId = ids[0] ?? nativeAliases[key] ?? customToolType(text) ?? null;
+      if (!resolvedId || !registered.has(resolvedId)) {
+        unresolved.push(`${groupName}:${text}`);
+      }
+    }
+  }
+  assert.deepEqual(unresolved, []);
+
+  // Verify every custom drawing type instantiates, returns schema, bounds and hitTest cleanly.
+  const fakeProj = { xOf: t => t, yOf: p => 500 - p };
+  for (const meta of drawingTypes()) {
+    if (!meta.type.startsWith('tv_')) continue;
+    const instance = meta.create({
+      id: `test-${meta.type}`,
+      paneId: 'price',
+      anchors: [
+        { time: 10, price: 100 }, { time: 30, price: 120 }, { time: 50, price: 110 },
+        { time: 70, price: 130 }, { time: 90, price: 115 }, { time: 110, price: 140 },
+      ],
+    });
+    const schema = instance.anchorSchema();
+    assert.ok(schema.min >= 1 && schema.max >= schema.min, meta.type);
+    assert.ok(instance.bounds(fakeProj), meta.type);
+    assert.ok(instance.priceRange(), meta.type);
+    assert.equal(typeof instance.hitTest(10, 400, fakeProj, 8), 'boolean', meta.type);
+    assert.ok(Array.isArray(instance.schema().fields), meta.type);
   }
 });

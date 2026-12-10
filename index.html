@@ -2,9 +2,139 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#101114" />
-    <title>DeplyzeView</title>
+    <meta name="description" content="DeplyzeFX — Multi-chart trading terminal with Pine Script editor, AI Quant, bar replay, and live market feeds." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>DeplyzeFX — Trading Terminal</title>
+    <style>
+      #deplyze-boot-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: #101114;
+        transition: opacity 280ms ease;
+      }
+      #deplyze-boot-loader.boot-hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .boot-candles {
+        width: 112px;
+        height: 44px;
+        overflow: visible;
+      }
+      .boot-c {
+        transform-box: fill-box;
+        transform-origin: center;
+        opacity: 0.34;
+        animation: boot-wave 1.9s ease-in-out infinite;
+      }
+      .boot-c:nth-child(1) { animation-delay: 0s; }
+      .boot-c:nth-child(2) { animation-delay: 0.16s; }
+      .boot-c:nth-child(3) { animation-delay: 0.32s; }
+      .boot-c:nth-child(4) { animation-delay: 0.48s; }
+      .boot-c:nth-child(5) { animation-delay: 0.64s; }
+      .boot-c:nth-child(6) { animation-delay: 0.80s; }
+      .boot-c:nth-child(7) { animation-delay: 0.96s; }
+      .boot-c .wick {
+        stroke: #5c6270;
+        stroke-width: 1.5;
+        stroke-linecap: round;
+        transition: stroke 0.2s;
+      }
+      .boot-c .body-hollow {
+        fill: #101114;
+        stroke: #5c6270;
+        stroke-width: 1.5;
+      }
+      .boot-c .body-solid {
+        fill: #697080;
+        stroke: #697080;
+        stroke-width: 1;
+      }
+      .boot-c .spark {
+        opacity: 0;
+        animation: boot-spark 1.9s ease-in-out infinite;
+      }
+      .boot-c:nth-child(1) .spark { animation-delay: 0s; }
+      .boot-c:nth-child(2) .spark { animation-delay: 0.16s; }
+      .boot-c:nth-child(3) .spark { animation-delay: 0.32s; }
+      .boot-c:nth-child(4) .spark { animation-delay: 0.48s; }
+      .boot-c:nth-child(5) .spark { animation-delay: 0.64s; }
+      .boot-c:nth-child(6) .spark { animation-delay: 0.80s; }
+      .boot-c:nth-child(7) .spark { animation-delay: 0.96s; }
+      .boot-label {
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 11px;
+        font-weight: 450;
+        letter-spacing: 0.35px;
+        color: #7c818e;
+        user-select: none;
+        animation: boot-text 1.9s ease-in-out infinite;
+      }
+      @keyframes boot-wave {
+        0%, 100% { opacity: 0.32; transform: translateY(1.5px); filter: none; }
+        30% { opacity: 1; transform: translateY(-2.5px); filter: drop-shadow(0 0 6px rgba(226, 230, 240, 0.35)); }
+        58% { opacity: 0.46; transform: translateY(0px); filter: none; }
+      }
+      @keyframes boot-spark {
+        0%, 18%, 50%, 100% { opacity: 0; }
+        30% { opacity: 0.95; }
+      }
+      @keyframes boot-text {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 0.92; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-c, .boot-c .spark, .boot-label { animation: none; opacity: 0.78; }
+      }
+    </style>
   </head>
-  <body><div id="app"></div><script type="module" src="/src/main.ts"></script></body>
+  <body>
+    <div id="deplyze-boot-loader" role="status" aria-live="polite" aria-label="Loading DeplyzeFX">
+      <svg class="boot-candles" viewBox="0 0 112 44" fill="none" aria-hidden="true">
+        <g class="boot-c">
+          <line class="wick" x1="10" y1="15" x2="10" y2="34" />
+          <rect class="body-hollow" x="7" y="20" width="6" height="9" rx="1.2" />
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="25" y1="18" x2="25" y2="37" />
+          <rect class="body-hollow" x="22" y="23" width="6" height="9" rx="1.2" />
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="40" y1="13" x2="40" y2="35" />
+          <rect class="body-solid" x="37" y="18" width="6" height="12" rx="1.2" />
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="56" y1="8" x2="56" y2="25" />
+          <rect class="body-solid" x="53" y="13" width="6" height="7" rx="1.2" />
+          <g class="spark" stroke="#e4e7ef" stroke-width="1.2" stroke-linecap="round">
+            <line x1="49" y1="16.5" x2="51.5" y2="16.5" />
+            <line x1="60.5" y1="16.5" x2="63" y2="16.5" />
+          </g>
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="72" y1="6" x2="72" y2="22" />
+          <rect class="body-solid" x="69" y="10" width="6" height="7" rx="1.2" />
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="87" y1="9" x2="87" y2="31" />
+          <rect class="body-hollow" x="84" y="13" width="6" height="12" rx="1.2" />
+        </g>
+        <g class="boot-c">
+          <line class="wick" x1="102" y1="19" x2="102" y2="34" />
+          <rect class="body-hollow" x="99" y="24" width="6" height="6" rx="1.2" />
+        </g>
+      </svg>
+      <span class="boot-label">Loading</span>
+    </div>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>

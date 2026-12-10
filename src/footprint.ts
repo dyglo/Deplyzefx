@@ -1,18 +1,22 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { registerChartType, registerRendererLayer, type RendererLayerArgs, type SeriesDataEngine, type SeriesDataEngineHost } from '@luxalgo/vela/plugin';
+import { platform } from '@platform';
 import { formatVolume } from './volume-utils.mjs';
+import {
+  isGatewayVenue,
+  type FeedHealth,
+  type FootprintHistory,
+  type Level,
+  type NormalizedTrade,
+  type TradeFeedSubscription,
+  type TradeVenue,
+} from './lib/platform/types';
 
-type Level = { bid: number; ask: number; bidQuote: number; askQuote: number };
+export { isGatewayVenue, type FeedHealth, type FootprintHistory, type TradeVenue };
+
 type BarFootprint = { time: number; levels: Record<string, Level> };
 type FootprintData = { bars: BarFootprint[]; step: number; ticksPerRow: number };
 export type FootprintMode = 'split' | 'delta' | 'total';
 export type FootprintUnit = 'quote' | 'coin';
-export type TradeVenue = 'binance' | 'coinbase' | 'hyperliquid' | 'oanda' | 'narwhal' | 'finzdata';
-export const isGatewayVenue = (venue: TradeVenue) => ['oanda', 'narwhal', 'finzdata'].includes(venue);
-export type FeedHealth = { venue: string; instrument: string; status: string; lastMessageMs?: number | null; coverageStartMs?: number | null; coverageEndMs?: number | null; tradesStored: number; gapsDetected: number; gapDetectionAvailable: boolean; quoteCurrency?: string; historyNote: string; lastError?: string | null };
-export type FootprintHistory = { venue: string; instrument: string; bars: Array<{ time: number; levels: Array<Level & { price: number }> }>; step: number; ticksPerRow: number; coverageStartMs?: number | null; coverageEndMs?: number | null; trades: number; sourceEventIds: string[]; gapsDetected: number; historyNote: string; quoteCurrency: string };
-type NormalizedTrade = { venue: string; instrument: string; timestampMs: number; price: number; size: number; aggressorSide: 'buy' | 'sell'; sourceEventId: string; contractMultiplier: number };
 
 let mode: FootprintMode = 'split';
 let unit: FootprintUnit = 'quote';
@@ -39,9 +43,6 @@ function intervalMilliseconds(timeframe: string | number): number {
   if (/^\d+[mM]$/.test(text)) return Number.parseInt(text, 10) * 30 * 86_400_000;
   return Math.max(1, Number.parseInt(text, 10) || 1) * 60_000;
 }
-function toLayerData(history: FootprintHistory): FootprintData {
-  return { bars: history.bars.map((bar) => ({ time: bar.time, levels: Object.fromEntries(bar.levels.map((level) => [String(level.price), { bid: level.bid, ask: level.ask, bidQuote: level.bidQuote, askQuote: level.askQuote }])) })), step: history.step, ticksPerRow: history.ticksPerRow };
-}
 
 function createFootprintEngine(): SeriesDataEngine {
   let host: SeriesDataEngineHost | undefined;
@@ -53,17 +54,16 @@ function createFootprintEngine(): SeriesDataEngine {
   let engineTicksPerRow = ticksPerRow;
   let tradeTickSize = 0.01;
   let contractMultiplier = 1;
-  let subscriberId = '';
-  let subscriptionRequest: Promise<unknown> | undefined;
+  let activeSubscription: TradeFeedSubscription | undefined;
+  let pendingSubscription: Promise<TradeFeedSubscription> | undefined;
   let payload: FootprintData = { bars: [], step: rowStep, ticksPerRow };
   const data = new Map<number, Map<number, Level>>();
   const repaint = () => { if (active && host) host.pushData(payload); };
   const processedEventIds = new Set<string>();
   let historyLoaded = false;
   let pendingUpdates: NormalizedTrade[] = [];
-  let unlistenTrades: UnlistenFn | undefined;
-  let unlistenHealth: UnlistenFn | undefined;
   let restartRequested = false;
+
   const matching = (v: string, s: string) => v.toLowerCase() === venue && s.toUpperCase() === instrument;
   const flush = () => {
     if (!active || !host) return;
@@ -77,10 +77,10 @@ function createFootprintEngine(): SeriesDataEngine {
     if (processedEventIds.size > 100_000) processedEventIds.delete(processedEventIds.values().next().value!);
     const tickSize = Math.max(tradeTickSize, Number.EPSILON);
     const rowTicks = Math.max(1, engineTicksPerRow);
-    const rowStep = tickSize * rowTicks;
+    const step = tickSize * rowTicks;
     const priceTick = Math.round(event.price / tickSize);
     const rowIndex = Math.floor(priceTick / rowTicks);
-    const price = rowIndex * rowStep + rowStep / 2;
+    const price = rowIndex * step + step / 2;
     const barTime = Math.floor(event.timestampMs / intervalMs) * intervalMs;
     let levels = data.get(barTime);
     if (!levels) data.set(barTime, levels = new Map());
@@ -93,66 +93,87 @@ function createFootprintEngine(): SeriesDataEngine {
     if (data.size > 2_000) data.delete(Math.min(...data.keys()));
     flush();
   };
-  const removeListeners = async () => {
-    unlistenTrades?.(); unlistenTrades = undefined;
-    unlistenHealth?.(); unlistenHealth = undefined;
-  };
   const releaseFeed = async () => {
-    const id = subscriberId;
-    subscriberId = '';
-    if (!id) return;
-    const release = () => invoke('unsubscribe_market_feed', { venue, instrument, subscriberId: id }).catch(() => undefined);
-    const request = subscriptionRequest;
-    if (request) await request.then(release, release);
-    else await release();
-    if (subscriptionRequest === request) subscriptionRequest = undefined;
+    const sub = activeSubscription;
+    activeSubscription = undefined;
+    if (sub) {
+      await sub.unsubscribe().catch(() => undefined);
+    }
+    const pending = pendingSubscription;
+    pendingSubscription = undefined;
+    if (pending) {
+      await pending.then((resolved) => resolved.unsubscribe().catch(() => undefined), () => undefined);
+    }
   };
   const restart = async () => {
     if (!active || !host) return;
     restartRequested = true;
-    await removeListeners();
     await releaseFeed();
     if (!active) return;
     restartRequested = false;
     await initialize();
   };
   const initialize = async () => {
-    if (isGatewayVenue(venue)) {
-      healthSink?.({ venue, instrument, status: 'unavailable', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'This provider has no aggressor-side trade feed. Quote tick counts and candle volume cannot supply a volume footprint.' });
+    if (isGatewayVenue(venue) || venue === 'local') {
+      healthSink?.({ venue, instrument, status: 'unavailable', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'This data source has no aggressor-side trade feed. Quote tick counts and OHLCV bars cannot supply a volume footprint.' });
       flush();
       return;
     }
-    if (!active || !host || !(window as any).__TAURI_INTERNALS__) {
-      healthSink?.({ venue, instrument, status: 'desktop-backend-required', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'The Rust market-data service is available in the Tauri desktop app.' });
+    if (!active || !host || !platform.market.supportsFootprint || !platform.market.subscribeTradeFeed) {
+      healthSink?.({ venue, instrument, status: 'web-unavailable', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'Volume Footprint requires the desktop trade-level orderflow engine. Switch to Candles, Hollow Candles, or Bar Replay on web.' });
       flush();
       return;
     }
     historyLoaded = false;
     pendingUpdates = [];
     try {
-      // Buffer raw live trades until the durable history snapshot is applied; each chart
-      // applies its own timeframe and row size, so sibling charts cannot alter its buckets.
-      unlistenTrades = await listen<NormalizedTrade>('normalized-trade', (event) => { if (historyLoaded) mergeUpdate(event.payload); else pendingUpdates.push(event.payload); });
-      unlistenHealth = await listen<FeedHealth>('feed-health', (event) => { if (matching(event.payload.venue, event.payload.instrument)) healthSink?.(event.payload); });
-      subscriberId = crypto.randomUUID();
-      subscriptionRequest = invoke('subscribe_market_feed', { venue, instrument, barIntervalMs: intervalMs, ticksPerRow: engineTicksPerRow, subscriberId });
-      const info = await subscriptionRequest as { tickSize: number; contractMultiplier: number; historyNote: string; gapDetectionAvailable: boolean };
+      engineTicksPerRow = ticksPerRow;
+      const request = platform.market.subscribeTradeFeed(
+        { venue, instrument, barIntervalMs: intervalMs, ticksPerRow: engineTicksPerRow },
+        {
+          onTrade: (trade) => {
+            if (historyLoaded) mergeUpdate(trade);
+            else pendingUpdates.push(trade);
+          },
+          onHealth: (health) => {
+            if (matching(health.venue, health.instrument)) healthSink?.(health);
+          },
+        },
+      );
+      pendingSubscription = request;
+      const subscription = await request;
+      if (pendingSubscription === request) pendingSubscription = undefined;
+      if (!active || restartRequested) {
+        await subscription.unsubscribe().catch(() => undefined);
+        return;
+      }
+      activeSubscription = subscription;
+      const { info, history } = subscription;
       tradeTickSize = info.tickSize;
       contractMultiplier = info.contractMultiplier || 1;
-      rowStep = info.tickSize * engineTicksPerRow;
-      const toMs = Date.now();
-      const history = await invoke<FootprintHistory>('query_footprint_history', { venue, instrument, fromMs: toMs - 60 * 60_000, toMs, barIntervalMs: intervalMs, ticksPerRow: engineTicksPerRow });
-      if (!active || restartRequested) { await releaseFeed(); return; }
+      rowStep = history.step || info.tickSize * engineTicksPerRow;
       data.clear();
       processedEventIds.clear();
       for (const id of history.sourceEventIds) processedEventIds.add(id);
-      for (const bar of history.bars) data.set(bar.time, new Map(bar.levels.map((level) => [level.price, { bid: level.bid, ask: level.ask, bidQuote: level.bidQuote, askQuote: level.askQuote }])));
+      for (const bar of history.bars) {
+        data.set(bar.time, new Map(bar.levels.map((level) => [level.price, { bid: level.bid, ask: level.ask, bidQuote: level.bidQuote, askQuote: level.askQuote }])));
+      }
       while (data.size > 2_000) data.delete(Math.min(...data.keys()));
-      rowStep = history.step;
       historyLoaded = true;
       for (const update of pendingUpdates) mergeUpdate(update);
       pendingUpdates = [];
-      healthSink?.({ venue: history.venue, instrument: history.instrument, status: 'live', coverageStartMs: history.coverageStartMs, coverageEndMs: history.coverageEndMs, tradesStored: history.trades, gapsDetected: history.gapsDetected, gapDetectionAvailable: info.gapDetectionAvailable, quoteCurrency: history.quoteCurrency, historyNote: history.historyNote });
+      healthSink?.({
+        venue: history.venue,
+        instrument: history.instrument,
+        status: 'live',
+        coverageStartMs: history.coverageStartMs,
+        coverageEndMs: history.coverageEndMs,
+        tradesStored: history.trades,
+        gapsDetected: history.gapsDetected,
+        gapDetectionAvailable: info.gapDetectionAvailable,
+        quoteCurrency: history.quoteCurrency,
+        historyNote: history.historyNote,
+      });
       flush();
     } catch (error) {
       historyLoaded = true;
@@ -170,9 +191,9 @@ function createFootprintEngine(): SeriesDataEngine {
       activeRestarts.add(restart); activePainters.add(repaint);
       void initialize();
     },
-    suspend() { active = false; activeRestarts.delete(restart); void removeListeners(); void releaseFeed(); },
+    suspend() { active = false; activeRestarts.delete(restart); void releaseFeed(); },
     resume() { if (host) { active = true; activeRestarts.add(restart); activePainters.add(repaint); void initialize(); } },
-    stop() { active = false; activeRestarts.delete(restart); activePainters.delete(repaint); void removeListeners(); void releaseFeed(); data.clear(); processedEventIds.clear(); pendingUpdates = []; },
+    stop() { active = false; activeRestarts.delete(restart); activePainters.delete(repaint); void releaseFeed(); data.clear(); processedEventIds.clear(); pendingUpdates = []; },
   };
 }
 
@@ -194,10 +215,19 @@ registerRendererLayer({
         if (args.priceStyle !== 'footprint') return;
         const payload = args.data as FootprintData | undefined;
         if (!payload?.bars.length || !args.bars.length) {
-          context.fillStyle = args.theme.textColor; context.font = '10px Inter, sans-serif'; context.fillText((window as any).__TAURI_INTERNALS__ ? 'Waiting for Rust market-data service…' : 'Open the desktop app to start the Rust market-data service.', 18, 24); return;
+          context.fillStyle = args.theme.textColor;
+          context.font = '10px Inter, sans-serif';
+          context.fillText(
+            platform.market.supportsFootprint
+              ? 'Waiting for market-data service…'
+              : 'Volume Footprint requires the desktop app. Switch chart style to Candles for live web feeds.',
+            18,
+            24,
+          );
+          return;
         }
         const byTime = new Map<number, BarFootprint>(payload.bars.map((bar): [number, BarFootprint] => [bar.time, bar]));
-        const maxTotal = Math.max(1, ...payload.bars.flatMap((bar) => Object.entries(bar.levels).map(([price, value]) => unit === 'quote' ? value.bidQuote + value.askQuote : value.bid + value.ask)));
+        const maxTotal = Math.max(1, ...payload.bars.flatMap((bar) => Object.entries(bar.levels).map(([, value]) => unit === 'quote' ? value.bidQuote + value.askQuote : value.bid + value.ask)));
         const step = payload.step || 0.01;
         const interval = args.coords.barInterval;
         const visible: Array<{ x: number; width: number; levels: Array<[number, Level]> }> = [];
@@ -225,10 +255,10 @@ registerRendererLayer({
               context.fillStyle = `rgba(177,100,79,${0.2 + Math.min(0.65, ask / maxTotal * 1.2)})`; context.fillRect(candle.x + half, cellTop, half - 1, cellHeight - 1);
               if (cellHeight >= 12 && half >= 22) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(bid), candle.x + half / 2, cellTop + cellHeight / 2); context.fillText(formatVolume(ask), candle.x + half + half / 2, cellTop + cellHeight / 2); }
             } else if (mode === 'delta') {
-              const delta = ask - bid; context.fillStyle = delta >= 0 ? `rgba(188,104,82,${0.22 + Math.abs(delta) / Math.max(1,total) * 0.68})` : `rgba(104,128,145,${0.22 + Math.abs(delta) / Math.max(1,total) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
+              const delta = ask - bid; context.fillStyle = delta >= 0 ? `rgba(188,104,82,${0.22 + Math.abs(delta) / Math.max(1, total) * 0.68})` : `rgba(104,128,145,${0.22 + Math.abs(delta) / Math.max(1, total) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
               if (cellHeight >= 12 && candle.width >= 23) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(delta), candle.x + candle.width / 2, cellTop + cellHeight / 2); }
             } else {
-              context.fillStyle = `rgba(153,158,164,${0.15 + Math.min(1,total / maxTotal) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
+              context.fillStyle = `rgba(153,158,164,${0.15 + Math.min(1, total / maxTotal) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
               if (cellHeight >= 12 && candle.width >= 23) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(total), candle.x + candle.width / 2, cellTop + cellHeight / 2); }
             }
           }

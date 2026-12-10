@@ -32,7 +32,7 @@ export function sortInstrumentSuggestions(items: InstrumentSearchResult[], value
     || a.provider.localeCompare(b.provider));
 }
 
-export function mergeSearchResults(existing: InstrumentSearchResult[], incoming: InstrumentSearchResult[], limit = 3000) {
+export function mergeSearchResults(existing: InstrumentSearchResult[], incoming: InstrumentSearchResult[], limit = 10_000) {
   const merged = new Map(existing.map(item => [item.identity, item]));
   for (const item of incoming) merged.set(item.identity, item);
   return [...merged.values()].slice(-limit);

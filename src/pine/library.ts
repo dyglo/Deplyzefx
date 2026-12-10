@@ -1,4 +1,5 @@
 export interface SavedScript { id:string; name:string; source:string; updatedAt:string }
+export const SOURCE_LIMIT = 262_144;
 export const libraryKey = 'deplyze.pine.library.v1';
 export function readLibrary(storage:Pick<Storage,'getItem'>):SavedScript[] {
   const raw = storage.getItem(libraryKey);

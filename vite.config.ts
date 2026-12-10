@@ -1,7 +1,129 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Connect } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleOandaRequest, type OandaServerEnv } from './api/_oanda-core.ts';
+import { handleAiQuantRequest, type AiQuantServerEnv } from './api/_ai-quant-core.ts';
+import { handleCalendarRequest, type CalendarServerEnv } from './api/_calendar-core.ts';
+
+function parseEnvFile(filePath: string): Record<string, string> {
+  if (!existsSync(filePath)) return {};
+  const result: Record<string, string> = {};
+  const lines = readFileSync(filePath, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    result[key] = value;
+  }
+  return result;
+}
+
+function loadServerOnlyApiEnv(rootDir: string): OandaServerEnv & AiQuantServerEnv & CalendarServerEnv {
+  // Load .env then .env.local then process.env strictly on the Node server side.
+  // Never expose these values via Vite's define or VITE_ client env injection.
+  const baseEnv = parseEnvFile(resolve(rootDir, '.env'));
+  const localEnv = parseEnvFile(resolve(rootDir, '.env.local'));
+  const merged = { ...baseEnv, ...localEnv, ...process.env };
+  return {
+    OANDA_API_TOKEN: merged.OANDA_API_TOKEN,
+    OANDA_ACCOUNT_ID: merged.OANDA_ACCOUNT_ID,
+    OANDA_ENV: merged.OANDA_ENV,
+    OANDA_ENVIRONMENT: merged.OANDA_ENVIRONMENT,
+    OANDA_ACCESS_PIN: merged.OANDA_ACCESS_PIN,
+    DEEPSEEK_API_KEY: merged.DEEPSEEK_API_KEY,
+    DEEPSEEK_BASE_URL: merged.DEEPSEEK_BASE_URL,
+    DEEPSEEK_MODEL: merged.DEEPSEEK_MODEL,
+    JBLANKED_API_KEY: merged.JBLANKED_API_KEY,
+  };
+}
+
+function readNodeRequestBody(req: Connect.IncomingMessage): Promise<Buffer> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    });
+    req.on('end', () => resolveBody(Buffer.concat(chunks)));
+    req.on('error', rejectBody);
+  });
+}
+
+function createLocalApiMiddleware(rootDir: string): Connect.NextHandleFunction {
+  return async (req, res, next) => {
+    const urlPath = req.url ?? '/';
+    const isOanda = urlPath.startsWith('/api/oanda');
+    const isAiQuant = urlPath.startsWith('/api/ai-quant');
+    const isCalendar = urlPath.startsWith('/api/calendar');
+    if (!isOanda && !isAiQuant && !isCalendar) {
+      next();
+      return;
+    }
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    try {
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (Array.isArray(value)) headers.set(key, value.join(', '));
+        else if (typeof value === 'string') headers.set(key, value);
+      }
+      const method = req.method || 'GET';
+      const rawBody =
+        method !== 'GET' && method !== 'HEAD' ? await readNodeRequestBody(req) : undefined;
+      const webReq = new Request(`http://127.0.0.1${urlPath}`, {
+        method,
+        headers,
+        body: rawBody && rawBody.length > 0 ? new Uint8Array(rawBody) : undefined,
+        signal: controller.signal,
+      });
+      const env = loadServerOnlyApiEnv(rootDir);
+      const webRes = isOanda
+        ? await handleOandaRequest(webReq, env, fetch)
+        : isCalendar
+          ? await handleCalendarRequest(webReq, env, fetch)
+          : await handleAiQuantRequest(webReq, env, fetch);
+      res.statusCode = webRes.status;
+      webRes.headers.forEach((value, key) => res.setHeader(key, value));
+      if (!webRes.body) {
+        res.end();
+        return;
+      }
+      const reader = webRes.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            res.write(Buffer.from(value));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      res.end();
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: { code: 'internal_error', message: 'Local API proxy error' } }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  };
+}
 
 function transformVelaCandleRendering(code: string): string {
   if (!code.includes('function candleGeometry(xCss, spacing, dpr')) return code;
@@ -389,46 +511,66 @@ function candleGeometry(xCss, spacing, dpr, bodyScale = 1) {
   return next;
 }
 
-export default defineConfig({
-  plugins: [
-    {
-      name: 'deplyzeview-vela-candle-rendering',
-      enforce: 'pre',
-      transform(code, id) {
-        if (!id.includes('@luxalgo/vela') && !id.includes('chunk-BDVUH2Y7')) return null;
-        const transformed = transformVelaCandleRendering(code);
-        return transformed !== code ? { code: transformed, map: null } : null;
+export default defineConfig(({ mode }) => {
+  const isWeb = mode === 'web';
+  const platformEntry = fileURLToPath(
+    new URL(isWeb ? './src/lib/platform/web.ts' : './src/lib/platform/tauri.ts', import.meta.url),
+  );
+
+  return {
+    resolve: {
+      alias: {
+        '@platform': platformEntry,
       },
     },
-    svelte(),
-    {
-      name: 'deplyzeview-dev-server-identity',
-      configureServer(server) {
-        server.middlewares.use('/__deplyzeview_dev_server', (_request, response) => {
-          response.setHeader('Content-Type', 'application/json');
-          response.setHeader('Cache-Control', 'no-store');
-          response.end(JSON.stringify({ app: 'deplyzeview', root: realpathSync(fileURLToPath(new URL('.', import.meta.url))) }));
-        });
-      },
-    },
-  ],
-  optimizeDeps: {
-    esbuildOptions: {
-      plugins: [
-        {
-          name: 'deplyzeview-vela-candle-rendering-esbuild',
-          setup(build) {
-            build.onLoad({ filter: /chunk-BDVUH2Y7\.js$/ }, (args) => {
-              const source = readFileSync(args.path, 'utf8');
-              return { contents: transformVelaCandleRendering(source), loader: 'js' };
-            });
-          },
+    plugins: [
+      {
+        name: 'deplyzeview-vela-candle-rendering',
+        enforce: 'pre',
+        transform(code, id) {
+          if (!id.includes('@luxalgo/vela') && !id.includes('chunk-BDVUH2Y7')) return null;
+          const transformed = transformVelaCandleRendering(code);
+          return transformed !== code ? { code: transformed, map: null } : null;
         },
-      ],
+      },
+      svelte(),
+      {
+        name: 'deplyzeview-dev-server-identity',
+        configureServer(server) {
+          const rootDir = realpathSync(fileURLToPath(new URL('.', import.meta.url)));
+          server.middlewares.use(createLocalApiMiddleware(rootDir));
+          server.middlewares.use('/__deplyzeview_dev_server', (_request, response) => {
+            response.setHeader('Content-Type', 'application/json');
+            response.setHeader('Cache-Control', 'no-store');
+            response.end(JSON.stringify({ app: 'deplyzeview', root: rootDir }));
+          });
+        },
+        configurePreviewServer(server) {
+          const rootDir = realpathSync(fileURLToPath(new URL('.', import.meta.url)));
+          server.middlewares.use(createLocalApiMiddleware(rootDir));
+        },
+      },
+    ],
+    optimizeDeps: {
+      esbuildOptions: {
+        plugins: [
+          {
+            name: 'deplyzeview-vela-candle-rendering-esbuild',
+            setup(build) {
+              build.onLoad({ filter: /chunk-BDVUH2Y7\.js$/ }, (args) => {
+                const source = readFileSync(args.path, 'utf8');
+                return { contents: transformVelaCandleRendering(source), loader: 'js' };
+              });
+            },
+          },
+        ],
+      },
     },
-  },
-  clearScreen: false,
-  server: { host: '127.0.0.1', port: 5173, strictPort: true },
-  envPrefix: ['VITE_', 'TAURI_'],
-  build: { target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13' },
+    clearScreen: false,
+    server: { host: '127.0.0.1', port: 5173, strictPort: true },
+    envPrefix: isWeb ? ['VITE_'] : ['VITE_', 'TAURI_'],
+    build: {
+      target: isWeb ? 'es2022' : process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',
+    },
+  };
 });

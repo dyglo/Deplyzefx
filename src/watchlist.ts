@@ -18,7 +18,7 @@ export type WatchlistItem = InstrumentSearchResult;
 
 export const watchlistKey = 'deplyzeview.workspace.watchlist.v1';
 export const rightPanelKey = 'deplyzeview.workspace.right-panel.v1';
-const supportedProviders = new Set(['binance', 'coinbase', 'hyperliquid', 'oanda', 'narwhal', 'finzdata']);
+const supportedProviders = new Set(['binance', 'coinbase', 'hyperliquid', 'oanda', 'narwhal', 'finzdata', 'local']);
 
 const text = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback;
 
@@ -85,6 +85,22 @@ export function readWatchlists(storage: Pick<Storage, 'getItem'>): WatchlistColl
     }
   } catch { /* Keep the original saved watchlist as a migration fallback. */ }
   return { activeId: 'default', lists: [{ id: 'default', name: 'Watchlist', items: readWatchlist(storage) }] };
+}
+
+export function defaultWatchlistItems(): WatchlistItem[] {
+  const seeds: Array<Omit<WatchlistItem, 'identity'>> = [
+    { provider: 'oanda', symbol: 'EUR_USD', instrumentId: 'EUR_USD', name: 'Euro / U.S. Dollar', assetClass: 'forex', instrumentType: 'spot_forex', exchange: 'OANDA', quoteCurrency: 'USD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['EURUSD'] },
+    { provider: 'oanda', symbol: 'GBP_USD', instrumentId: 'GBP_USD', name: 'British Pound / U.S. Dollar', assetClass: 'forex', instrumentType: 'spot_forex', exchange: 'OANDA', quoteCurrency: 'USD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['GBPUSD'] },
+    { provider: 'oanda', symbol: 'USD_JPY', instrumentId: 'USD_JPY', name: 'U.S. Dollar / Japanese Yen', assetClass: 'forex', instrumentType: 'spot_forex', exchange: 'OANDA', quoteCurrency: 'JPY', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['USDJPY'] },
+    { provider: 'oanda', symbol: 'AUD_USD', instrumentId: 'AUD_USD', name: 'Australian Dollar / U.S. Dollar', assetClass: 'forex', instrumentType: 'spot_forex', exchange: 'OANDA', quoteCurrency: 'USD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['AUDUSD'] },
+    { provider: 'oanda', symbol: 'USD_CAD', instrumentId: 'USD_CAD', name: 'U.S. Dollar / Canadian Dollar', assetClass: 'forex', instrumentType: 'spot_forex', exchange: 'OANDA', quoteCurrency: 'CAD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['USDCAD'] },
+    { provider: 'oanda', symbol: 'XAU_USD', instrumentId: 'XAU_USD', name: 'Gold Spot / U.S. Dollar', assetClass: 'metals', instrumentType: 'cfd', exchange: 'OANDA', quoteCurrency: 'USD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['XAUUSD', 'GOLD'] },
+    { provider: 'oanda', symbol: 'XAG_USD', instrumentId: 'XAG_USD', name: 'Silver Spot / U.S. Dollar', assetClass: 'metals', instrumentType: 'cfd', exchange: 'OANDA', quoteCurrency: 'USD', contractExpiry: null, delayMs: 0, dataStatus: 'Live', aliases: ['XAGUSD', 'SILVER'] },
+    { provider: 'binance', symbol: 'BTCUSDT', instrumentId: 'BTCUSDT', name: 'Bitcoin / TetherUS', assetClass: 'crypto', instrumentType: 'spot', exchange: 'Binance Spot', quoteCurrency: 'USDT', contractExpiry: null, delayMs: 0, dataStatus: 'Real-time', aliases: ['BTC'] },
+    { provider: 'binance', symbol: 'ETHUSDT', instrumentId: 'ETHUSDT', name: 'Ethereum / TetherUS', assetClass: 'crypto', instrumentType: 'spot', exchange: 'Binance Spot', quoteCurrency: 'USDT', contractExpiry: null, delayMs: 0, dataStatus: 'Real-time', aliases: ['ETH'] },
+    { provider: 'binance', symbol: 'SOLUSDT', instrumentId: 'SOLUSDT', name: 'Solana / TetherUS', assetClass: 'crypto', instrumentType: 'spot', exchange: 'Binance Spot', quoteCurrency: 'USDT', contractExpiry: null, delayMs: 0, dataStatus: 'Real-time', aliases: ['SOL'] },
+  ];
+  return seeds.map((entry) => ({ ...entry, identity: instrumentIdentity(entry) }));
 }
 export function watchlistCategory(item: WatchlistItem): string {
   if (/future/.test(item.instrumentType)) return 'Futures';

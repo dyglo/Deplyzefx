@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readPreferences, writePreferences, defaultCandleColors, defaultExtras, preferenceKey } from './chart-preferences.ts';
+import { readPreferences, writePreferences, defaultCandleColors, defaultExtras, preferenceKey, createInheritedCellSeed, syncWorkspaceThemeExtras } from './chart-preferences.ts';
 import { themeAppearance } from './chart-theme.ts';
 import { chartStyles } from './chart-style-catalog.ts';
 
@@ -58,9 +58,15 @@ test('storage write failure reports failure without interrupting live settings',
 });
 test('volume opacity survives a preference save and restart', () => {
   let saved;
-  const extras = { ...defaultExtras, volume: { ...defaultExtras.volume, upColor: 'rgba(8, 153, 129, 0.35)', downColor: '#c16f6180' } };
+  const extras = { ...defaultExtras, volume: { ...defaultExtras.volume, upColor: 'rgba(8, 153, 129, 0.35)', downColor: '#F2364580' } };
   writePreferences({ setItem(key, value) { saved = value; } }, { series: { style: 'candles' } }, extras);
   assert.deepEqual(readPreferences(storage(saved)).extras, extras);
+  assert.equal(defaultExtras.volume.upColor, '#089981');
+  assert.equal(defaultExtras.volume.downColor, '#F23645');
+  const legacySaved = JSON.stringify({ version: 1, config: { series: { style: 'candles' } }, extras: { ...defaultExtras, volume: { visible: true, upColor: '#8a746e', downColor: '#c16f61', heightPct: 20 } } });
+  const upgraded = readPreferences(storage(legacySaved));
+  assert.equal(upgraded.extras.volume.upColor, '#089981');
+  assert.equal(upgraded.extras.volume.downColor, '#F23645');
 });
 test('light and dark themes survive restart with chart customization intact', () => {
   for (const theme of ['light', 'dark']) {
@@ -97,3 +103,88 @@ test('drawing favorites, last-used tool and normalized bar position survive rest
   writePreferences({ setItem(key, value) { saved = value; } }, { series: { style: 'candles' } }, extras);
   assert.deepEqual(readPreferences(storage(saved)).extras, extras);
 });
+
+test('new chart panes inherit symbol, timeframe, appearance, candle styling, and extras from the active chart', () => {
+  const activeSnapshot = {
+    symbol: 'oanda:XAU_USD',
+    provider: 'oanda',
+    timeframe: '60',
+    priceStyle: 'heikin-ashi',
+    bars: 1000,
+    session: 'extended',
+    watermark: true,
+    replayWatermark: false,
+    indicatorTitles: true,
+    indicatorValues: false,
+    statuslineParts: { ohlc: true, change: true },
+  };
+  const activeConfig = {
+    candles: {
+      upColor: '#26a69a',
+      downColor: '#ef5350',
+      wickUpColor: '#26a69a',
+      wickDownColor: '#ef5350',
+      borderUpColor: '#26a69a',
+      borderDownColor: '#ef5350',
+    },
+    series: { style: 'heikin-ashi', spacing: 6 },
+    layout: { background: '#ffffff', textColor: '#131722' },
+    grid: { vertLines: { color: '#f0f3fa' }, horzLines: { color: '#f0f3fa' } },
+    timeScale: { timezone: 'America/New_York' },
+  };
+  const activeExtras = {
+    drawingTools: defaultExtras.drawingTools,
+    theme: 'light',
+    volume: { visible: true, upColor: '#26a69a', downColor: '#ef5350', heightPct: 25 },
+    crosshair: 'both',
+  };
+
+  const { seed, extras: seededExtras } = createInheritedCellSeed(activeSnapshot, activeConfig, activeExtras);
+
+  // Verifies the exact requirements from user prompt:
+  // - Symbol: XAU_USD (with venue prefix preserved)
+  // - Timeframe: 1H ('60')
+  // - Appearance: Light theme background, text, grid, timezone
+  // - Candle colors: #26a69a / #ef5350
+  // - Volume & crosshair settings
+  assert.equal(seed.symbol, 'oanda:XAU_USD');
+  assert.equal(seed.provider, 'oanda');
+  assert.equal(seed.timeframe, '60');
+  assert.equal(seed.priceStyle, 'heikin-ashi');
+  assert.equal(seed.bars, 1000);
+  assert.equal(seed.session, 'extended');
+  assert.equal(seed.watermark, true);
+  assert.deepEqual(seed.statuslineParts, { ohlc: true, change: true });
+  assert.deepEqual(seed.rendererConfig, activeConfig);
+  assert.deepEqual(seed.indicators.natives, [
+    {
+      type: 'volume',
+      inputs: { upColor: '#26a69a', downColor: '#ef5350', heightPct: 25 },
+      hidden: false,
+    },
+  ]);
+  assert.deepEqual(seededExtras, activeExtras);
+
+  // Modifying the returned seed or activeConfig does not mutate each other (deep clone)
+  seed.rendererConfig.candles.upColor = '#000000';
+  assert.equal(activeConfig.candles.upColor, '#26a69a');
+});
+
+test('switching themes synchronizes all workspace panes without reverting to defaults', () => {
+  const cellExtrasById = {
+    chartA: { ...defaultExtras, theme: 'dark' },
+    chartB: { ...defaultExtras, theme: 'dark', volume: { visible: false, upColor: '#111', downColor: '#222', heightPct: 15 } },
+  };
+  const knownCellIds = ['chartA', 'chartB', 'chartC', 'chartD'];
+
+  const updated = syncWorkspaceThemeExtras(cellExtrasById, knownCellIds, 'light');
+
+  assert.equal(updated.chartA.theme, 'light');
+  assert.equal(updated.chartB.theme, 'light');
+  // Individual pane customizations (like volume) are preserved
+  assert.equal(updated.chartB.volume.visible, false);
+  assert.equal(updated.chartB.volume.upColor, '#111');
+  assert.equal(updated.chartC.theme, 'light');
+  assert.equal(updated.chartD.theme, 'light');
+});
+

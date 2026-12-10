@@ -1,7 +1,7 @@
 import type { GatewayQuote } from './data-provider';
 import type { WatchlistItem } from './watchlist';
 
-export type DailyBar = { time: number; open: number; high: number; low: number; close: number };
+export type DailyBar = { time: number; open: number; high: number; low: number; close: number; volume?: number };
 export type WatchlistQuote = {
   price: number;
   change: number | null;
@@ -9,6 +9,10 @@ export type WatchlistQuote = {
   quoteCurrency: string | null;
   asOf: number;
   freshness: string;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  volume?: number | null;
 };
 
 export function buildWatchlistQuote(
@@ -36,6 +40,10 @@ export function buildWatchlistQuote(
       : liveQuote.freshness === 'stale' ? 'Stale quote'
         : liveQuote.freshness === 'market_closed' ? 'Market closed' : 'Live quote'
     : item.dataStatus ?? (item.provider === 'finzdata' ? 'Historical-only · Daily' : 'Daily bar');
+  const high = latest && Number.isFinite(latest.high) ? Math.max(latest.high, price) : null;
+  const low = latest && Number.isFinite(latest.low) ? Math.min(latest.low, price) : null;
+  const open = latest && Number.isFinite(latest.open) ? latest.open : null;
+  const volume = latest && typeof latest.volume === 'number' && Number.isFinite(latest.volume) ? latest.volume : null;
   return {
     price,
     change,
@@ -43,5 +51,9 @@ export function buildWatchlistQuote(
     quoteCurrency: item.quoteCurrency ?? null,
     asOf: liveQuote?.time ?? latest!.time,
     freshness,
+    open,
+    high,
+    low,
+    volume,
   };
 }

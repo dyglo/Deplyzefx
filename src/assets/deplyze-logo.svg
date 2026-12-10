@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="115" fill="#000000"/>
+  <!-- Unbroken Fluid D-Coil -->
+  <path d="M 148 358 L 148 164 C 148 136, 246 132, 314 162 C 392 196, 392 324, 310 358 C 254 382, 206 364, 198 326" fill="none" stroke="#FFFFFF" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bearish Red Candlestick -->
+  <line x1="236" y1="212" x2="236" y2="304" stroke="#FF3B30" stroke-width="14" stroke-linecap="round"/>
+  <rect x="221" y="234" width="30" height="50" rx="8" fill="#FF3B30"/>
+  <!-- Bullish Green Candlestick -->
+  <line x1="286" y1="194" x2="286" y2="290" stroke="#10B981" stroke-width="14" stroke-linecap="round"/>
+  <rect x="271" y="214" width="30" height="58" rx="8" fill="#10B981"/>
+</svg>
