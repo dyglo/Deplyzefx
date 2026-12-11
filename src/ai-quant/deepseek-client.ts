@@ -36,11 +36,25 @@ export interface DeepSeekMessage {
   tool_call_id?: string;
 }
 
+export interface AiQuantQuota {
+  used: number;
+  remaining: number;
+  limit: number;
+  month: string;
+  resetAt: string;
+  exhausted: boolean;
+  unlimited: boolean;
+}
+
 export interface AiQuantStatusResponse {
   configured: boolean;
   model: string;
   baseUrl: string;
   error?: string | null;
+  remaining?: number;
+  limit?: number;
+  resetAt?: string;
+  quota?: AiQuantQuota;
 }
 
 export interface GeneratedIndicatorPayload {
@@ -54,12 +68,14 @@ export interface GeneratedIndicatorPayload {
 
 export interface StreamCompletionOptions {
   requestId: string;
+  generationId?: string;
   messages: DeepSeekMessage[];
   temperature?: number;
   maxTokens?: number;
   tools?: unknown[];
   onDelta?: (deltaText: string, accumulatedText: string) => void;
   onToolCalls?: (toolCalls: DeepSeekToolCall[]) => void;
+  onQuotaUpdate?: (quota: AiQuantQuota) => void;
   signal?: AbortSignal;
 }
 
@@ -604,6 +620,7 @@ export function createDefaultAiQuantTransport(
       const res = await fetchImpl(`${apiBase}?action=status`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
         cache: 'no-store',
       });
       if (!res.ok) {
@@ -620,12 +637,14 @@ export function createDefaultAiQuantTransport(
     async streamCompletion(options: StreamCompletionOptions): Promise<string> {
       const {
         requestId,
+        generationId,
         messages,
         temperature = 0.2,
         maxTokens = 8192,
         tools,
         onDelta,
         onToolCalls,
+        onQuotaUpdate,
         signal,
       } = options;
 
@@ -633,8 +652,10 @@ export function createDefaultAiQuantTransport(
       const response = await fetchImpl(`${apiBase}?action=chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({
           requestId,
+          generationId,
           model: DEEPSEEK_MODEL_ID,
           messages,
           temperature,
@@ -647,7 +668,8 @@ export function createDefaultAiQuantTransport(
       if (!response.ok) {
         let errorMsg = `DeepSeek request failed with status ${response.status}`;
         try {
-          const errJson = (await response.json()) as { error?: string };
+          const errJson = (await response.json()) as { error?: string; quota?: AiQuantQuota };
+          if (errJson?.quota) onQuotaUpdate?.(errJson.quota);
           if (errJson?.error) errorMsg = errJson.error;
         } catch {
           /* ignore */
@@ -687,6 +709,7 @@ export function createDefaultAiQuantTransport(
               delta?: string;
               content?: string;
               toolCalls?: DeepSeekToolCall[];
+              quota?: AiQuantQuota;
               error?: string;
               choices?: Array<{
                 delta?: {
@@ -714,6 +737,9 @@ export function createDefaultAiQuantTransport(
               onDelta?.(parsed.delta, stripDeepSeekSafetyTags(accumulated));
             }
             if (kind === 'done') {
+              if (parsed.quota) {
+                onQuotaUpdate?.(parsed.quota);
+              }
               if (typeof parsed.content === 'string' && !accumulated) {
                 accumulated = parsed.content;
               }

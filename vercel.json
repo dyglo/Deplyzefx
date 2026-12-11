@@ -102,7 +102,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|VELA-LICENSE|VELA-NOTICE|robots\\.txt|sitemap\\.xml|favicon\\.svg|favicon\\.png|favicon-192\\.png|apple-touch-icon\\.png|og-image\\.png).*)",
+      "source": "/((?!api/|assets/|VELA-LICENSE|VELA-NOTICE|robots\\.txt|sitemap\\.xml|favicon\\.ico|favicon\\.svg|favicon\\.png|favicon-192\\.png|apple-touch-icon\\.png|og-image\\.png).*)",
       "destination": "/index.html"
     }
   ]

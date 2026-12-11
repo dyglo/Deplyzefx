@@ -33,6 +33,7 @@
     readFileAsAttachment,
   } from './ai-quant/image-validation';
   import {
+    type AiQuantQuota,
     type AiQuantStatusResponse,
     type AiQuantTransport,
     type PineVersion,
@@ -92,6 +93,7 @@
   let showCodeInspect = false;
   let copiedId = '';
   let apiStatus: AiQuantStatusResponse | null = null;
+  let quota: AiQuantQuota | null = null;
   let activeAbortController: AbortController | null = null;
   let fileInput: HTMLInputElement;
   let conversationEl: HTMLDivElement;
@@ -137,6 +139,7 @@
           'Add alert conditions for confirmed bullish and bearish signals',
         ];
 
+  $: isQuotaExhausted = Boolean(quota && !quota.unlimited && quota.remaining <= 0);
   $: highlightedStream = highlightPineSourceLines(rawStreamBuffer, { maxTailLines: 8 });
   $: highlightedInspect = highlightPineSourceLines(activeWorkingSource);
   $: isCodeStreaming = highlightedStream.totalLines > 0 && !planStageHoldActive;
@@ -192,6 +195,9 @@
   export async function refreshApiStatus() {
     try {
       apiStatus = await transport.getStatus();
+      if (apiStatus?.quota) {
+        quota = apiStatus.quota;
+      }
     } catch (err) {
       apiStatus = {
         configured: false,
@@ -323,7 +329,7 @@
   }
 
   async function submitPrompt(overridePrompt?: string) {
-    if (busy) return;
+    if (busy || isQuotaExhausted) return;
     const rawPrompt = typeof overridePrompt === 'string' ? overridePrompt : promptText;
     const trimmed = rawPrompt.trim();
     if (!trimmed && attachments.length === 0) return;
@@ -437,6 +443,9 @@
           streamingPreview = lines.slice(-8).join('\n');
           void scrollToBottom();
         },
+        onQuotaUpdate: (nextQuota) => {
+          quota = nextQuota;
+        },
         signal: activeAbortController.signal,
       });
 
@@ -518,6 +527,7 @@
       }
       progressEvent = null;
       streamingPreview = '';
+      void refreshApiStatus();
       rawStreamBuffer = '';
       repairEventsLog = [];
       activeAbortController = null;
@@ -1096,6 +1106,12 @@
 
   <!-- Bottom Pill Composer -->
   <footer class="aq-composer">
+    {#if isQuotaExhausted}
+      <div class="aq-quota-exhausted" role="status">
+        <AlertTriangle size={13} strokeWidth={2} />
+        <span>You've reached your {quota?.limit ?? 3} free AI indicator limit for this month. Your limit resets next month.</span>
+      </div>
+    {/if}
     {#if attachmentError}
       <div class="aq-attachment-error" role="alert">
         <span>{attachmentError}</span>
@@ -1156,11 +1172,13 @@
         <textarea
           class="aq-textarea"
           rows="2"
-          placeholder={busy || activeWorkingSource || (activeSession && activeSession.messages.length > 0)
-            ? 'Reply to Quant'
-            : 'Describe an indicator or attach reference...'}
+          placeholder={isQuotaExhausted
+            ? 'Monthly free limit reached (3/3) — resets next month'
+            : busy || activeWorkingSource || (activeSession && activeSession.messages.length > 0)
+              ? 'Reply to Quant'
+              : 'Describe an indicator or attach reference...'}
           bind:value={promptText}
-          disabled={busy}
+          disabled={busy || isQuotaExhausted}
           on:keydown={handleKeydown}
           on:paste={handlePaste}
         ></textarea>
@@ -1196,6 +1214,15 @@
         </div>
 
         <div class="aq-toolbar-right">
+          {#if quota && !quota.unlimited}
+            <span
+              class="aq-quota-pill"
+              class:exhausted={isQuotaExhausted}
+              title={isQuotaExhausted ? 'Monthly limit reached — resets next month' : `${quota.remaining} of ${quota.limit} free AI indicator generations remaining this month`}
+            >
+              {isQuotaExhausted ? `0 / ${quota.limit} · Resets next month` : `${quota.remaining} / ${quota.limit} free AI indicators`}
+            </span>
+          {/if}
           {#if busy}
             <button
               type="button"
@@ -1210,9 +1237,9 @@
             <button
               type="button"
               class="aq-send-btn"
-              title="Build & Install Indicator"
+              title={isQuotaExhausted ? 'Monthly free AI indicator limit reached' : 'Build & Install Indicator'}
               aria-label="Send Prompt"
-              disabled={!promptText.trim() && attachments.length === 0}
+              disabled={isQuotaExhausted || (!promptText.trim() && attachments.length === 0)}
               on:click={() => submitPrompt()}
             >
               <ArrowUp size={15} strokeWidth={2.2} />
@@ -2560,6 +2587,44 @@
   .aq-send-btn.is-stop {
     background: #f3f4f8;
     color: #0f1014;
+  }
+
+  .aq-quota-exhausted {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: #171415;
+    border: 1px solid rgba(190, 83, 52, 0.45);
+    color: #e6b3a4;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .aq-quota-exhausted :global(svg) {
+    flex: none;
+    margin-top: 1px;
+    color: #BE5334;
+  }
+
+  .aq-quota-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 5px;
+    background: #131418;
+    border: 1px solid #25272d;
+    color: #8b909c;
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .aq-quota-pill.exhausted {
+    background: #1a1414;
+    border-color: rgba(190, 83, 52, 0.45);
+    color: #e2866b;
   }
 
   :global([data-theme="light"]) .aq-send-btn.is-stop {

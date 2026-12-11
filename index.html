@@ -12,10 +12,11 @@
     />
     <link rel="canonical" href="https://deplyzefx.xyz/" />
 
-    <!-- Favicons & App Icons -->
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Favicons & App Icons (PNG & ICO prioritized above SVG for search crawlers) -->
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
     <link rel="icon" type="image/png" sizes="96x96" href="/favicon.png" />
+    <link rel="icon" type="image/x-icon" sizes="48x48" href="/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 
     <!-- OpenGraph -->
@@ -69,6 +70,43 @@
               "name": "Deplyze",
               "url": "https://deplyzefx.xyz/"
             }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does DeplyzeFX offer free intraday bar replay?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. DeplyzeFX includes free intraday and daily Bar Replay directly in the browser so traders can step candle-by-candle through historical Forex, Gold (XAUUSD), and Crypto price action without paywalls."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I upload CSV or JSON market data to backtest and replay?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. DeplyzeFX supports loading local OHLCV CSV and JSON historical bar files directly in your browser for offline charting, replay testing, and custom Pine Script execution."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does DeplyzeFX support multi-chart and multi-timeframe layouts?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. You can switch between 1, 2, 3, and 4-pane chart layouts with optional symbol, crosshair, and drawing synchronization across timeframes."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I write and run Pine Script indicators in DeplyzeFX?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. DeplyzeFX includes a built-in Pine Script v5 and v6 editor that compiles and executes custom indicators directly in a browser Web Worker, plus an AI indicator generator."
+                }
+              }
+            ]
           }
         ]
       }
@@ -160,6 +198,17 @@
       @media (prefers-reduced-motion: reduce) {
         .boot-c, .boot-c .spark, .boot-label { animation: none; opacity: 0.78; }
       }
+      .seo-sr-summary {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
     </style>
   </head>
   <body>
@@ -201,6 +250,24 @@
       <span class="boot-label">Loading</span>
     </div>
     <div id="app"></div>
+    <section class="seo-sr-summary" aria-label="About DeplyzeFX">
+      <h1>DeplyzeFX — Chart Without Noise</h1>
+      <p>Where focused traders chart, replay, and test markets. A fast, distraction-free charting workspace built for pure price action and clarity.</p>
+      <h2>Live Forex, Gold &amp; Crypto Charts</h2>
+      <p>Track real-time XAUUSD (Gold Spot), major and cross Forex pairs, and spot Crypto markets with crisp pure-dark candlesticks, live watchlists, market screener, economic calendar, and price alerts.</p>
+      <h2>Free Intraday Bar Replay &amp; Market Testing</h2>
+      <p>Practice execution and test price action setups candle-by-candle with built-in intraday bar replay and local CSV/JSON OHLCV replay support.</p>
+      <h2>Multi-Timeframe &amp; Multi-Chart Layouts</h2>
+      <p>Analyze market structure across 1, 2, 3, and 4-chart synchronized layouts with linked symbols, crosshairs, and precision drawing tools.</p>
+      <h2>Built-In Pine Script Editor &amp; AI Indicator Builder</h2>
+      <p>Write, compile, and run custom Pine Script v5 and v6 indicators directly in your browser, or generate new indicators with the integrated AI Quant assistant.</p>
+    </section>
+    <noscript>
+      <div style="background:#0b0b0d;color:#d1d4dc;font-family:Inter,sans-serif;padding:32px;max-width:720px;margin:0 auto;line-height:1.6">
+        <h1>DeplyzeFX — Chart Without Noise</h1>
+        <p>Where focused traders chart, replay, and test markets. Enable JavaScript to launch the interactive DeplyzeFX charting terminal for live Forex, Gold (XAUUSD), and Crypto charts, free intraday bar replay, multi-timeframe layouts, and Pine Script indicators.</p>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

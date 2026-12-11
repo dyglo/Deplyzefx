@@ -5,6 +5,7 @@ import { runPineIndicator, withPineWorkerTimeout, PINE_WORKER_TIMEOUT_MS } from 
 import { SOURCE_LIMIT } from '../pine/library';
 import type { AiQuantImageAttachment } from './image-validation';
 import {
+  type AiQuantQuota,
   type AiQuantTransport,
   type DeepSeekToolCall,
   type PineVersion,
@@ -90,6 +91,7 @@ export interface AutonomousPipelineInput {
   maxRepairAttempts?: number;
   onProgress?: (event: PipelineProgressEvent) => void;
   onStreamDelta?: (deltaText: string, accumulatedText: string) => void;
+  onQuotaUpdate?: (quota: AiQuantQuota) => void;
   signal?: AbortSignal;
 }
 
@@ -476,6 +478,7 @@ export async function runAutonomousPipeline(
   );
 
   let rawGenerationResponse = '';
+  const generationId = `gen-${input.indicatorId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   try {
     const maxToolRounds = isRefinement ? 0 : 2;
     for (let toolRound = 0; toolRound <= maxToolRounds; toolRound++) {
@@ -493,6 +496,7 @@ export async function runAutonomousPipeline(
 
       rawGenerationResponse = await input.transport.streamCompletion({
         requestId: reqId,
+        generationId,
         messages: generationMessages,
         temperature: 0.2,
         tools: allowTools ? AI_QUANT_REFERENCE_TOOLS : undefined,
@@ -500,6 +504,7 @@ export async function runAutonomousPipeline(
         onToolCalls: (calls) => {
           pendingToolCalls = calls;
         },
+        onQuotaUpdate: input.onQuotaUpdate,
         signal: input.signal,
       });
 
@@ -767,9 +772,11 @@ export async function runAutonomousPipeline(
         const repairReqId = `repair-${input.indicatorId}-${attempt}-${Date.now()}`;
         const repairRawResponse = await input.transport.streamCompletion({
           requestId: repairReqId,
+          generationId,
           messages: repairMessages,
           temperature: Math.min(0.4, 0.15 + attempt * 0.05),
           onDelta: input.onStreamDelta,
+          onQuotaUpdate: input.onQuotaUpdate,
           signal: input.signal,
         });
         const extractedRepair = extractGeneratedIndicator(repairRawResponse, targetVersion, isRefinement);

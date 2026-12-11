@@ -44,6 +44,8 @@ function loadServerOnlyApiEnv(rootDir: string): OandaServerEnv & AiQuantServerEn
     DEEPSEEK_API_KEY: merged.DEEPSEEK_API_KEY,
     DEEPSEEK_BASE_URL: merged.DEEPSEEK_BASE_URL,
     DEEPSEEK_MODEL: merged.DEEPSEEK_MODEL,
+    AI_ADMIN_PIN: merged.AI_ADMIN_PIN,
+    AI_QUOTA_SECRET: merged.AI_QUOTA_SECRET,
     JBLANKED_API_KEY: merged.JBLANKED_API_KEY,
   };
 }
