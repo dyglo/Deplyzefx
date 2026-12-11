@@ -476,7 +476,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:1px solid 
 .fp-settings-dialog .setting-row{border-color:#1a1c22}
 .fp-settings-dialog .segmented,.fp-settings-dialog .stepper,.fp-settings-dialog .data-note{background:#121317;border-color:#23252d}
 .fp-settings-dialog .mode-options>button{background:#121317;border-color:#23252d}
-.fp-settings-dialog .mode-options>button.mode-active{background:#191a20;border-color:#5a413b}
+.fp-settings-dialog .mode-options>button.mode-active{background:#151d1c;border-color:#089981}
+.fp-settings-dialog .selected-dot{background:#089981;border-color:#6ee7b7;box-shadow:0 0 0 2px rgba(8,153,129,.25)}
 .app-shell[data-theme="light"] .fp-settings-dialog{background:#ffffff;border-color:#cfd1d8}
 .app-shell[data-theme="light"] .fp-settings-dialog .segmented,.app-shell[data-theme="light"] .fp-settings-dialog .stepper,.app-shell[data-theme="light"] .fp-settings-dialog .data-note,.app-shell[data-theme="light"] .fp-settings-dialog .mode-options>button{background:#f5f6f8;border-color:#d4d6db}
 
@@ -484,8 +485,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:1px solid 
 .fp-toggle input{position:absolute;opacity:0;width:0;height:0}
 .fp-toggle span{width:32px;height:18px;border-radius:999px;background:#1f2128;border:1px solid #2e3038;position:relative;transition:background .15s,border-color .15s}
 .fp-toggle span:after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#8b8f99;transition:transform .15s,background .15s}
-.fp-toggle input:checked+span{background:#2d2625;border-color:#b76752}
-.fp-toggle input:checked+span:after{transform:translateX(14px);background:#e4b0a1}
+.fp-toggle input:checked+span{background:rgba(8,153,129,.24);border-color:#089981}
+.fp-toggle input:checked+span:after{transform:translateX(14px);background:#26e0b5}
 
 .fp-color-picker{display:flex;align-items:center;gap:8px;padding:3px 8px 3px 4px;background:#121317;border:1px solid #23252d;border-radius:4px;cursor:pointer}
 .fp-color-picker input[type=color]{width:22px;height:20px;padding:0;border:0;background:transparent;cursor:pointer}

@@ -5,6 +5,7 @@ import {
   buildFootprintFromIntrabarCandles,
   computeBarFootprint,
   computeImbalanceRays,
+  computeValueArea,
   computeVisibleRangeProfile,
   detectBarImbalances,
   mergeTradeIntoBuckets,
@@ -165,7 +166,14 @@ test('normalizes legacy modes and round-trips footprint settings via storage', (
   assert.equal(custom.mode, 'stacked-delta');
   assert.equal(custom.ticksPerRow, 25);
   assert.equal(custom.colors.askColor, '#00ffaa');
-  assert.equal(custom.colors.bidColor, '#7a828e');
+  assert.equal(custom.colors.bidColor, '#F23645');
+
+  // Legacy chocolate/grey defaults automatically upgrade to canonical red/green
+  const upgraded = normalizeFootprintSettings({
+    colors: { bidColor: '#7a828e', askColor: '#b76752' },
+  });
+  assert.equal(upgraded.colors.bidColor, '#F23645');
+  assert.equal(upgraded.colors.askColor, '#089981');
 
   assert.equal(writeFootprintSettings(adapter, custom), true);
   const restored = readFootprintSettings(adapter);
@@ -297,4 +305,37 @@ test('aggregates visible-range Volume Profile and POC strictly over visible bar 
   assert.equal(profile.maxTotal, 160); // 50 from bar 0 + 110 from bar 1
   const lvl125 = profile.levels.find((l) => l.price === 125);
   assert.equal(lvl125?.total, 40);
+});
+
+test('computes standard 70% Market Profile Value Area (VAH/VAL) around POC', () => {
+  const levelsDesc = [
+    { price: 140, vol: 5 },
+    { price: 130, vol: 15 },
+    { price: 120, vol: 40 }, // POC
+    { price: 110, vol: 25 },
+    { price: 100, vol: 15 },
+  ]; // total = 100, 70% = 70 -> POC(40) + 110(25) = 65 < 70 -> next max(130=15, 100=15) -> 130(15) => 80 >= 70
+  const { vaHigh, vaLow } = computeValueArea(levelsDesc, 0.7);
+  assert.equal(vaHigh, 130);
+  assert.equal(vaLow, 110);
+});
+
+test('flags 3+ consecutive diagonal imbalances as institutional stacked imbalances', () => {
+  const step = 10;
+  const interval = 60_000;
+  const t0 = 600_000;
+  const fp = computeBarFootprint(
+    t0,
+    new Map([
+      [105, { bid: 10, ask: 10, bidQuote: 1050, askQuote: 1050 }],
+      [115, { bid: 10, ask: 50, bidQuote: 1150, askQuote: 5750 }], // buy imb #1
+      [125, { bid: 10, ask: 60, bidQuote: 1250, askQuote: 7500 }], // buy imb #2
+      [135, { bid: 10, ask: 70, bidQuote: 1350, askQuote: 9450 }], // buy imb #3 (stacked!)
+    ]),
+  );
+  const bars = [{ time: t0, open: 105, high: 140, low: 100, close: 138, volume: 220 }];
+  const rays = computeImbalanceRays(bars, new Map([[t0, fp]]), interval, step, 300, 0, false);
+  const buyRays = rays.filter((r) => r.side === 'buy');
+  assert.equal(buyRays.length, 3);
+  assert.equal(buyRays.every((r) => r.stacked), true);
 });

@@ -527,7 +527,7 @@
       <div class="fp-color-reset-row">
         <button type="button" class="fp-reset-btn" onclick={resetColors}>
           <RotateCcw size={11} />
-          <span>Reset Monochrome Defaults</span>
+          <span>Reset Default Colors</span>
         </button>
       </div>
     {/if}

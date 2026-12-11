@@ -27,7 +27,7 @@ function getMemo(canvas: HTMLCanvasElement): RenderMemo {
   if (!memo) {
     memo = {
       profileKey: '',
-      profile: { levels: [], maxTotal: 0, pocPrice: null },
+      profile: { levels: [], maxTotal: 0, pocPrice: null, vaHigh: null, vaLow: null },
       raysKey: '',
       rays: [],
     };
@@ -103,15 +103,21 @@ function drawVisibleProfile(
 
     const drawH = Math.max(1, cellHeight - 1);
     const isPoc = settings.showProfilePoc && profile.pocPrice === level.price;
+    const inValueArea =
+      profile.vaLow !== null &&
+      profile.vaHigh !== null &&
+      level.price >= profile.vaLow &&
+      level.price <= profile.vaHigh;
+    const baseAlpha = isPoc ? 0.82 : inValueArea ? 0.56 : 0.25;
 
     if (settings.profileMode === 'split') {
       const halfMax = profileWidth / 2 - 2;
       const bidLen = Math.max(1, (level.bid / profile.maxTotal) * halfMax);
       const askLen = Math.max(1, (level.ask / profile.maxTotal) * halfMax);
 
-      ctx.fillStyle = rgba(bidRgb, isPoc ? 0.78 : 0.48);
+      ctx.fillStyle = rgba(bidRgb, baseAlpha);
       ctx.fillRect(centerAxis - bidLen, cellTop, bidLen, drawH);
-      ctx.fillStyle = rgba(askRgb, isPoc ? 0.78 : 0.48);
+      ctx.fillStyle = rgba(askRgb, baseAlpha);
       ctx.fillRect(centerAxis + 1, cellTop, askLen, drawH);
 
       if (isPoc) {
@@ -140,9 +146,9 @@ function drawVisibleProfile(
       const bidLen = totalLen - askLen;
       const barLeft = rightEdge - totalLen;
 
-      ctx.fillStyle = rgba(bidRgb, isPoc ? 0.78 : 0.5);
+      ctx.fillStyle = rgba(bidRgb, baseAlpha);
       ctx.fillRect(barLeft, cellTop, bidLen, drawH);
-      ctx.fillStyle = rgba(askRgb, isPoc ? 0.78 : 0.5);
+      ctx.fillStyle = rgba(askRgb, baseAlpha);
       ctx.fillRect(barLeft + bidLen, cellTop, askLen, drawH);
 
       if (isPoc) {
@@ -194,8 +200,8 @@ function drawImbalanceRays(
     if (xEnd <= xStart + 4) continue;
 
     const rgb = ray.side === 'buy' ? buyImbRgb : sellImbRgb;
-    ctx.strokeStyle = rgba(rgb, ray.mitigated ? 0.24 : 0.58);
-    ctx.lineWidth = ray.mitigated ? 1 : 1.25;
+    ctx.strokeStyle = rgba(rgb, ray.mitigated ? 0.20 : ray.stacked ? 0.78 : 0.48);
+    ctx.lineWidth = ray.mitigated ? 1 : ray.stacked ? 1.6 : 1.1;
     ctx.setLineDash(ray.mitigated ? [3, 3] : []);
     ctx.beginPath();
     ctx.moveTo(xStart, y);
@@ -258,7 +264,7 @@ function drawCrosshairTable(
   const rows = fp.levels.slice(start, end);
   if (!rows.length) return;
 
-  const colW = [56, 56, 58, 66];
+  const colW = [54, 54, 58, 66];
   const tableW = colW[0] + colW[1] + colW[2] + colW[3] + 16;
   const headerH = 20;
   const rowH = 17;
@@ -297,7 +303,7 @@ function drawCrosshairTable(
   ctx.font = '600 8.5px Inter, -apple-system, sans-serif';
   ctx.fillStyle = '#7b808c';
   ctx.textBaseline = 'middle';
-  const headers = ['BID', 'ASK', 'TOTAL', 'PRICE'];
+  const headers = ['BID', 'ASK', 'DELTA', 'PRICE'];
   let colX = tx + 8;
   for (let c = 0; c < headers.length; c++) {
     ctx.textAlign = 'right';
@@ -332,21 +338,21 @@ function drawCrosshairTable(
 
     const bid = useQuote ? level.bidQuote : level.bid;
     const ask = useQuote ? level.askQuote : level.ask;
-    const total = useQuote ? level.totalQuote : level.total;
+    const delta = useQuote ? level.deltaQuote : level.delta;
     const midY = rowY + rowH / 2 + 0.5;
 
     let x = tx + 8;
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#b4bac5';
+    ctx.fillStyle = settings.colors.bidColor;
     ctx.fillText(formatVolume(bid), x + colW[0] - 4, midY);
     x += colW[0];
 
-    ctx.fillStyle = '#d99885';
+    ctx.fillStyle = settings.colors.askColor;
     ctx.fillText(formatVolume(ask), x + colW[1] - 4, midY);
     x += colW[1];
 
-    ctx.fillStyle = isHovered || isPoc ? '#f2f4f8' : '#d2d5dc';
-    ctx.fillText(formatVolume(total), x + colW[2] - 4, midY);
+    ctx.fillStyle = delta >= 0 ? settings.colors.deltaPosColor : settings.colors.deltaNegColor;
+    ctx.fillText(formatSignedVolume(delta), x + colW[2] - 4, midY);
     x += colW[2];
 
     ctx.fillStyle = isHovered ? '#ffffff' : '#8d929e';
@@ -665,6 +671,36 @@ export function renderFootprintFrame(
           Math.max(1, contentW - 1),
           Math.max(1, drawH - 1),
         );
+      }
+    }
+
+    // Per-bar institutional Delta & Total Volume footer below the bar's lowest cell
+    if (contentW >= 46 && fp.levels.length > 0) {
+      const lowestLevel = fp.levels[fp.levels.length - 1];
+      const barDelta = useQuote ? fp.barDeltaQuote : fp.barDelta;
+      const barTotal = useQuote
+        ? fp.totalBidQuote + fp.totalAskQuote
+        : fp.totalBid + fp.totalAsk;
+      const footerY = Math.min(
+        paneBottom - 16,
+        args.coords.priceToY(lowestLevel.price - step / 2, args.scale, args.bounds) + 10,
+      );
+      if (footerY > paneTop + 14 && footerY < paneBottom - 4) {
+        ctx.font = '600 8.5px "Roboto Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle =
+          barDelta >= 0 ? settings.colors.deltaPosColor : settings.colors.deltaNegColor;
+        ctx.fillText(
+          `Δ ${formatSignedVolume(barDelta)}`,
+          contentX + contentW / 2,
+          footerY,
+        );
+        if (contentW >= 68 && footerY + 11 < paneBottom - 2) {
+          ctx.font = '8px "Roboto Mono", monospace';
+          ctx.fillStyle = '#8b909c';
+          ctx.fillText(formatVolume(barTotal), contentX + contentW / 2, footerY + 11);
+        }
       }
     }
   }

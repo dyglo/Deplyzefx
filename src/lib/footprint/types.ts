@@ -45,14 +45,14 @@ export interface FootprintSettings {
 export const FOOTPRINT_SETTINGS_KEY = 'deplyzefx.footprint.settings.v1';
 
 export const DEFAULT_FOOTPRINT_COLORS: FootprintColors = {
-  bidColor: '#7a828e',
-  askColor: '#b76752',
+  bidColor: '#F23645',
+  askColor: '#089981',
   deltaPosColor: '#089981',
-  deltaNegColor: '#f23645',
+  deltaNegColor: '#F23645',
   pocBorderColor: '#e4e6eb',
-  textColor: '#e4e6eb',
-  buyImbalanceColor: '#22c55e',
-  sellImbalanceColor: '#ef4444',
+  textColor: '#f0f2f5',
+  buyImbalanceColor: '#26e0b5',
+  sellImbalanceColor: '#ff6b78',
 };
 
 export const DEFAULT_FOOTPRINT_SETTINGS: FootprintSettings = {
@@ -98,12 +98,18 @@ export interface ComputedBarFootprint {
   levels: ComputedLevel[];
   pocPrice: number | null;
   pocPriceQuote: number | null;
+  vaHigh: number | null;
+  vaLow: number | null;
+  vaHighQuote: number | null;
+  vaLowQuote: number | null;
   maxLevelVol: number;
   maxLevelQuote: number;
   totalBid: number;
   totalAsk: number;
   totalBidQuote: number;
   totalAskQuote: number;
+  barDelta: number;
+  barDeltaQuote: number;
 }
 
 export interface BarImbalanceResult {
@@ -118,6 +124,7 @@ export interface ImbalanceRay {
   startIndex: number;
   endIndex: number | null;
   mitigated: boolean;
+  stacked: boolean;
 }
 
 export interface VisibleProfileLevel {
@@ -131,6 +138,8 @@ export interface VisibleProfile {
   levels: VisibleProfileLevel[];
   maxTotal: number;
   pocPrice: number | null;
+  vaHigh: number | null;
+  vaLow: number | null;
 }
 
 export interface FootprintPayload {

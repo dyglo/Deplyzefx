@@ -357,6 +357,8 @@ function createWebFootprintEngine(): SeriesDataEngine {
   let livePollTimer: ReturnType<typeof setTimeout> | null = null;
   let fetchController: AbortController | null = null;
   let unsubscribeLiveTrades: (() => void) | null = null;
+  let liveSnapshotCutoffMs = 0;
+  let liveFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
   const subCandlesByTime = new Map<number, IntrabarCandle>();
   const liveTrades: NormalizedTrade[] = [];
@@ -384,19 +386,21 @@ function createWebFootprintEngine(): SeriesDataEngine {
     const step = tickSize * ticksPerRow;
     const raw = new Map<number, Map<number, Level>>();
 
-    // Track the latest timestamp covered by sub-candles so live trades only augment newer/forming data
-    let latestSubCandleEnd = 0;
+    // Track the latest closed sub-candle boundary + snapshot cutoff so live trades NEVER double-count
+    let latestClosedSubCandleEnd = 0;
     const { subIntervalMs } = selectSubGranularity(intervalMs, venue);
 
     for (const sub of subCandlesByTime.values()) {
       distributeIntrabarCandle(sub, intervalMs, tickSize, ticksPerRow, raw);
       const end = sub.time + subIntervalMs;
-      if (end > latestSubCandleEnd) latestSubCandleEnd = end;
+      if (end <= liveSnapshotCutoffMs && end > latestClosedSubCandleEnd) {
+        latestClosedSubCandleEnd = end;
+      }
     }
 
-    // Merge live Binance aggTrades for timestamps newer than the last fetched sub-candle
+    const tradeCutoff = Math.max(liveSnapshotCutoffMs, latestClosedSubCandleEnd);
     for (const trade of liveTrades) {
-      if (trade.timestampMs >= latestSubCandleEnd - subIntervalMs) {
+      if (trade.timestampMs > tradeCutoff) {
         mergeTradeIntoBuckets(trade, intervalMs, tickSize, ticksPerRow, 1, raw);
       }
     }
@@ -447,6 +451,7 @@ function createWebFootprintEngine(): SeriesDataEngine {
       const samplePrice = bars.length > 0 ? bars[bars.length - 1].close : undefined;
       tickSize = inferTickSize(venue, instrument, samplePrice);
 
+      const snapshotRequestedAt = Date.now();
       const result = await fetchWebIntrabarCandles({
         venue,
         symbol: instrument,
@@ -459,6 +464,9 @@ function createWebFootprintEngine(): SeriesDataEngine {
       });
 
       if (!active || signal.aborted) return;
+      if (safeTo >= snapshotRequestedAt - intervalMs) {
+        liveSnapshotCutoffMs = Math.max(liveSnapshotCutoffMs, snapshotRequestedAt);
+      }
 
       sourceKind = result.sourceKind;
       estimated = result.estimated;
@@ -548,6 +556,10 @@ function createWebFootprintEngine(): SeriesDataEngine {
       clearTimeout(livePollTimer);
       livePollTimer = null;
     }
+    if (liveFlushTimer) {
+      clearTimeout(liveFlushTimer);
+      liveFlushTimer = null;
+    }
     fetchController?.abort();
     fetchController = null;
     unsubscribeLiveTrades?.();
@@ -565,7 +577,13 @@ function createWebFootprintEngine(): SeriesDataEngine {
         const removed = liveTrades.splice(0, 5_000);
         for (const item of removed) seenTradeIds.delete(item.sourceEventId);
       }
-      rebucketAndPush();
+      // Coalesce high-frequency trade bursts (~16 fps data push, 60 fps canvas pan/zoom)
+      if (!liveFlushTimer) {
+        liveFlushTimer = setTimeout(() => {
+          liveFlushTimer = null;
+          if (active) rebucketAndPush();
+        }, 60);
+      }
     };
 
     const handleLiveHealth = (partial: Partial<FeedHealth>) => {

@@ -16,6 +16,9 @@ import {
 } from './types.ts';
 
 const MAX_BINS_PER_SUBBAR = 240;
+const LEGACY_BID_GREY = '#7a828e';
+const LEGACY_ASK_CHOCOLATE = '#b76752';
+const VALUE_AREA_PCT = 0.7;
 
 export function intervalMsFromTimeframe(timeframe: string | number): number {
   const text = String(timeframe).trim();
@@ -65,6 +68,17 @@ export function normalizeFootprintSettings(raw: unknown): FootprintSettings {
       ? Math.max(0, obj.imbalanceMinVolume)
       : DEFAULT_FOOTPRINT_SETTINGS.imbalanceMinVolume;
 
+  let bidColor = pickColor(rawColors.bidColor, DEFAULT_FOOTPRINT_COLORS.bidColor);
+  let askColor = pickColor(rawColors.askColor, DEFAULT_FOOTPRINT_COLORS.askColor);
+  // Seamlessly upgrade legacy chocolate/grey defaults to DeplyzeFX's canonical red/green
+  if (
+    bidColor.toLowerCase() === LEGACY_BID_GREY &&
+    askColor.toLowerCase() === LEGACY_ASK_CHOCOLATE
+  ) {
+    bidColor = DEFAULT_FOOTPRINT_COLORS.bidColor;
+    askColor = DEFAULT_FOOTPRINT_COLORS.askColor;
+  }
+
   return {
     mode: normalizeDisplayMode(obj.mode),
     unit: obj.unit === 'coin' ? 'coin' : 'quote',
@@ -99,8 +113,8 @@ export function normalizeFootprintSettings(raw: unknown): FootprintSettings {
         ? obj.showImbalanceRays
         : DEFAULT_FOOTPRINT_SETTINGS.showImbalanceRays,
     colors: {
-      bidColor: pickColor(rawColors.bidColor, DEFAULT_FOOTPRINT_COLORS.bidColor),
-      askColor: pickColor(rawColors.askColor, DEFAULT_FOOTPRINT_COLORS.askColor),
+      bidColor,
+      askColor,
       deltaPosColor: pickColor(rawColors.deltaPosColor, DEFAULT_FOOTPRINT_COLORS.deltaPosColor),
       deltaNegColor: pickColor(rawColors.deltaNegColor, DEFAULT_FOOTPRINT_COLORS.deltaNegColor),
       pocBorderColor: pickColor(rawColors.pocBorderColor, DEFAULT_FOOTPRINT_COLORS.pocBorderColor),
@@ -273,29 +287,49 @@ export function distributeIntrabarCandle(
     return;
   }
 
+  // Institutional OHLC path-weighted distribution (conserves exact askBase/bidBase/quote sums):
+  // - Bullish bar (O -> L -> H -> C): lower wick leans bid, body leans ask, upper wick balanced
+  // - Bearish bar (O -> H -> L -> C): upper wick leans ask, body leans bid, lower wick balanced
   const bodyLow = Math.min(candle.open, candle.close);
   const bodyHigh = Math.max(candle.open, candle.close);
+  const isBullish = candle.close >= candle.open;
   const stride = binCount > MAX_BINS_PER_SUBBAR ? Math.ceil(binCount / MAX_BINS_PER_SUBBAR) : 1;
 
-  const sampledRows: Array<{ price: number; weight: number }> = [];
-  let totalWeight = 0;
+  const sampledRows: Array<{ price: number; bidW: number; askW: number }> = [];
+  let totalBidW = 0;
+  let totalAskW = 0;
   for (let row = startRow; row <= rawEndRow; row += stride) {
     const price = roundPrice(row * step + step / 2);
     const inBody = price >= bodyLow - step * 0.5 && price <= bodyHigh + step * 0.5;
-    const weight = inBody ? 2 : 1;
-    sampledRows.push({ price, weight });
-    totalWeight += weight;
+    const inUpperWick = price > bodyHigh + step * 0.5;
+    let bidW = 1;
+    let askW = 1;
+    if (inBody) {
+      bidW = isBullish ? 1.5 : 2.5;
+      askW = isBullish ? 2.5 : 1.5;
+    } else if (inUpperWick) {
+      bidW = isBullish ? 1.15 : 0.85;
+      askW = isBullish ? 0.85 : 1.15;
+    } else {
+      // Lower wick
+      bidW = isBullish ? 1.3 : 0.9;
+      askW = isBullish ? 0.7 : 1.1;
+    }
+    sampledRows.push({ price, bidW, askW });
+    totalBidW += bidW;
+    totalAskW += askW;
   }
 
-  if (totalWeight <= 0) return;
+  if (totalBidW <= 0 || totalAskW <= 0) return;
 
   for (const item of sampledRows) {
-    const frac = item.weight / totalWeight;
+    const bidFrac = item.bidW / totalBidW;
+    const askFrac = item.askW / totalAskW;
     const existing = levels.get(item.price) ?? { bid: 0, ask: 0, bidQuote: 0, askQuote: 0 };
-    existing.bid += bidBase * frac;
-    existing.ask += askBase * frac;
-    existing.bidQuote += bidQuote * frac;
-    existing.askQuote += askQuote * frac;
+    existing.bid += bidBase * bidFrac;
+    existing.ask += askBase * askFrac;
+    existing.bidQuote += bidQuote * bidFrac;
+    existing.askQuote += askQuote * askFrac;
     levels.set(item.price, existing);
   }
 }
@@ -328,6 +362,55 @@ export function mergeTradeIntoBuckets(
     existing.askQuote += quote;
   }
   levels.set(price, existing);
+}
+
+/**
+ * Standard 70% Market Profile Value Area (VAH / VAL):
+ * Expects `sortedDesc` ordered from highest price to lowest price.
+ * Starts at POC and expands outward to the higher-volume adjacent level
+ * until cumulative volume reaches `targetPct` (default 70%) of total volume.
+ */
+export function computeValueArea(
+  sortedDesc: ReadonlyArray<{ price: number; vol: number }>,
+  targetPct = VALUE_AREA_PCT,
+): { vaHigh: number | null; vaLow: number | null } {
+  if (!sortedDesc.length) return { vaHigh: null, vaLow: null };
+  let total = 0;
+  let pocIdx = 0;
+  let maxVol = -1;
+  for (let i = 0; i < sortedDesc.length; i++) {
+    const v = sortedDesc[i].vol;
+    total += v;
+    if (v > maxVol) {
+      maxVol = v;
+      pocIdx = i;
+    }
+  }
+  if (total <= 0) return { vaHigh: null, vaLow: null };
+
+  const target = total * Math.max(0.1, Math.min(1, targetPct));
+  let cum = sortedDesc[pocIdx].vol;
+  let highIdx = pocIdx; // smaller index = higher price
+  let lowIdx = pocIdx; // larger index = lower price
+
+  while (cum < target && (highIdx > 0 || lowIdx < sortedDesc.length - 1)) {
+    const upVol = highIdx > 0 ? sortedDesc[highIdx - 1].vol : -1;
+    const downVol = lowIdx < sortedDesc.length - 1 ? sortedDesc[lowIdx + 1].vol : -1;
+    if (upVol >= downVol && highIdx > 0) {
+      highIdx--;
+      cum += sortedDesc[highIdx].vol;
+    } else if (lowIdx < sortedDesc.length - 1) {
+      lowIdx++;
+      cum += sortedDesc[lowIdx].vol;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    vaHigh: sortedDesc[highIdx].price,
+    vaLow: sortedDesc[lowIdx].price,
+  };
 }
 
 export function computeBarFootprint(
@@ -376,17 +459,26 @@ export function computeBarFootprint(
 
   levels.sort((a, b) => b.price - a.price);
 
+  const vaBase = computeValueArea(levels.map((l) => ({ price: l.price, vol: l.total })));
+  const vaQuote = computeValueArea(levels.map((l) => ({ price: l.price, vol: l.totalQuote })));
+
   return {
     time,
     levels,
     pocPrice,
     pocPriceQuote,
+    vaHigh: vaBase.vaHigh,
+    vaLow: vaBase.vaLow,
+    vaHighQuote: vaQuote.vaHigh,
+    vaLowQuote: vaQuote.vaLow,
     maxLevelVol,
     maxLevelQuote,
     totalBid,
     totalAsk,
     totalBidQuote,
     totalAskQuote,
+    barDelta: totalAsk - totalBid,
+    barDeltaQuote: totalAskQuote - totalBidQuote,
   };
 }
 
@@ -503,10 +595,28 @@ export function computeImbalanceRays(
     const barTime = Math.floor(bars[i].time / intervalMs) * intervalMs;
     const fp = barsByTime.get(barTime);
     if (!fp) continue;
-    const { items } = detectBarImbalances(fp, step, ratioPct, minVolume, useQuote);
-    if (!items.length) continue;
+    const detected = detectBarImbalances(fp, step, ratioPct, minVolume, useQuote);
+    if (!detected.items.length) continue;
 
-    for (const imb of items) {
+    // Identify institutional stacked imbalances (3+ consecutive rows of same side)
+    const stackedRows = new Set<string>();
+    for (const side of ['buy', 'sell'] as const) {
+      const priceSet = side === 'buy' ? detected.buyPrices : detected.sellPrices;
+      const rows = [...priceSet]
+        .map((p) => Math.round((p - step / 2) / step))
+        .sort((a, b) => a - b);
+      let runStart = 0;
+      for (let k = 1; k <= rows.length; k++) {
+        if (k === rows.length || rows[k] !== rows[k - 1] + 1) {
+          if (k - runStart >= 3) {
+            for (let m = runStart; m < k; m++) stackedRows.add(`${side}:${rows[m]}`);
+          }
+          runStart = k;
+        }
+      }
+    }
+
+    for (const imb of detected.items) {
       let endIndex: number | null = null;
       let mitigated = false;
       for (let j = i + 1; j <= safeEnd; j++) {
@@ -517,16 +627,23 @@ export function computeImbalanceRays(
           break;
         }
       }
+      const rowIdx = Math.round((imb.price - step / 2) / step);
+      const stacked = stackedRows.has(`${imb.side}:${rowIdx}`);
       const key = `${imb.side}:${imb.price}`;
       const existing = raysByKey.get(key);
-      // Prefer unmitigated or most recent ray at the same price level
-      if (!existing || (!mitigated && existing.mitigated) || i > existing.startIndex) {
+      if (
+        !existing ||
+        (!mitigated && existing.mitigated) ||
+        (stacked && !existing.stacked) ||
+        i > existing.startIndex
+      ) {
         raysByKey.set(key, {
           price: imb.price,
           side: imb.side,
           startIndex: i,
           endIndex,
           mitigated,
+          stacked,
         });
       }
     }
@@ -550,7 +667,7 @@ export function computeVisibleRangeProfile(
   const safeFrom = Math.max(0, fromIdx);
   const safeTo = Math.min(bars.length - 1, toIdx);
   if (safeTo < safeFrom || !barsByTime.size) {
-    return { levels: [], maxTotal: 0, pocPrice: null };
+    return { levels: [], maxTotal: 0, pocPrice: null, vaHigh: null, vaLow: null };
   }
 
   const buckets = new Map<number, { bid: number; ask: number }>();
@@ -587,6 +704,7 @@ export function computeVisibleRangeProfile(
   }
 
   levels.sort((a, b) => b.price - a.price);
+  const { vaHigh, vaLow } = computeValueArea(levels.map((l) => ({ price: l.price, vol: l.total })));
 
-  return { levels, maxTotal, pocPrice };
+  return { levels, maxTotal, pocPrice, vaHigh, vaLow };
 }
