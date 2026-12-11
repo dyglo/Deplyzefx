@@ -1,6 +1,38 @@
-import { registerChartType, registerRendererLayer, type RendererLayerArgs, type SeriesDataEngine, type SeriesDataEngineHost } from '@luxalgo/vela/plugin';
+import {
+  registerChartType,
+  registerRendererLayer,
+  type RendererLayerArgs,
+  type SeriesDataEngine,
+  type SeriesDataEngineHost,
+} from '@luxalgo/vela/plugin';
 import { platform } from '@platform';
-import { formatVolume } from './volume-utils.mjs';
+import {
+  distributeIntrabarCandle,
+  finalizeFootprintBars,
+  inferTickSize,
+  intervalMsFromTimeframe,
+  mergeTradeIntoBuckets,
+  normalizeFootprintSettings,
+  readFootprintSettings,
+  selectSubGranularity,
+  writeFootprintSettings,
+} from './lib/footprint/aggregator';
+import { renderFootprintFrame } from './lib/footprint/renderer';
+import {
+  DEFAULT_FOOTPRINT_SETTINGS,
+  type FootprintDataSourceKind,
+  type FootprintDisplayMode,
+  type FootprintPayload,
+  type FootprintSettings,
+  type FootprintUnit,
+  type IntrabarCandle,
+} from './lib/footprint/types';
+import {
+  fetchWebIntrabarCandles,
+  subscribeBinanceAggTrades,
+  subscribeCoinbaseMatches,
+  subscribeHyperliquidTrades,
+} from './lib/footprint/web-feed';
 import {
   isGatewayVenue,
   type FeedHealth,
@@ -12,99 +44,155 @@ import {
 } from './lib/platform/types';
 
 export { isGatewayVenue, type FeedHealth, type FootprintHistory, type TradeVenue };
+export type FootprintMode = FootprintDisplayMode;
+export type { FootprintSettings, FootprintUnit };
 
-type BarFootprint = { time: number; levels: Record<string, Level> };
-type FootprintData = { bars: BarFootprint[]; step: number; ticksPerRow: number };
-export type FootprintMode = 'split' | 'delta' | 'total';
-export type FootprintUnit = 'quote' | 'coin';
-
-let mode: FootprintMode = 'split';
-let unit: FootprintUnit = 'quote';
-let ticksPerRow = 15;
+let currentSettings: FootprintSettings = {
+  ...DEFAULT_FOOTPRINT_SETTINGS,
+  colors: { ...DEFAULT_FOOTPRINT_SETTINGS.colors },
+};
 let activeVenue: TradeVenue = 'binance';
 let healthSink: ((health: FeedHealth) => void) | undefined;
-const activeRestarts = new Set<() => void>();
+const activeRebuckets = new Set<() => void>();
 const activePainters = new Set<() => void>();
+const settingsListeners = new Set<(settings: FootprintSettings) => void>();
 
-export function setFootprintMode(next: FootprintMode) { mode = next; for (const repaint of activePainters) repaint(); }
-export function setFootprintUnit(next: FootprintUnit) { unit = next; for (const repaint of activePainters) repaint(); }
-export function setFootprintTicks(value: number) {
-  ticksPerRow = Math.max(1, Math.min(100, Math.round(value)));
-  for (const restart of activeRestarts) restart();
-}
-export function setTradeVenue(next: TradeVenue) { activeVenue = next; }
-export function publishFeedHealth(health: FeedHealth) { healthSink?.(health); }
-export function setFeedHealthSink(sink: (health: FeedHealth) => void) { healthSink = sink; }
-
-function intervalMilliseconds(timeframe: string | number): number {
-  const text = String(timeframe);
-  if (/^\d+[dD]$/.test(text)) return Number.parseInt(text, 10) * 86_400_000;
-  if (/^\d+[wW]$/.test(text)) return Number.parseInt(text, 10) * 7 * 86_400_000;
-  if (/^\d+[mM]$/.test(text)) return Number.parseInt(text, 10) * 30 * 86_400_000;
-  return Math.max(1, Number.parseInt(text, 10) || 1) * 60_000;
+export function hydrateFootprintSettings(): FootprintSettings {
+  currentSettings = readFootprintSettings(platform.storage);
+  for (const listener of settingsListeners) listener(currentSettings);
+  for (const rebucket of activeRebuckets) rebucket();
+  return currentSettings;
 }
 
-function createFootprintEngine(): SeriesDataEngine {
+export function getFootprintSettings(): FootprintSettings {
+  return currentSettings;
+}
+
+export function subscribeFootprintSettings(
+  listener: (settings: FootprintSettings) => void,
+): () => void {
+  settingsListeners.add(listener);
+  listener(currentSettings);
+  return () => settingsListeners.delete(listener);
+}
+
+export function updateFootprintSettings(next: FootprintSettings): void {
+  const prevTicks = currentSettings.ticksPerRow;
+  currentSettings = normalizeFootprintSettings(next);
+  writeFootprintSettings(platform.storage, currentSettings);
+  for (const listener of settingsListeners) listener(currentSettings);
+  if (currentSettings.ticksPerRow !== prevTicks) {
+    for (const rebucket of activeRebuckets) rebucket();
+  } else {
+    for (const repaint of activePainters) repaint();
+  }
+}
+
+export function setFootprintMode(next: FootprintDisplayMode): void {
+  updateFootprintSettings({ ...currentSettings, mode: next });
+}
+
+export function setFootprintUnit(next: FootprintUnit): void {
+  updateFootprintSettings({ ...currentSettings, unit: next });
+}
+
+export function setFootprintTicks(value: number): void {
+  updateFootprintSettings({
+    ...currentSettings,
+    ticksPerRow: Math.max(1, Math.min(200, Math.round(value || 1))),
+  });
+}
+
+export function setTradeVenue(next: TradeVenue): void {
+  activeVenue = next;
+}
+
+export function publishFeedHealth(health: FeedHealth): void {
+  healthSink?.(health);
+}
+
+export function setFeedHealthSink(sink: (health: FeedHealth) => void): void {
+  healthSink = sink;
+}
+
+function createDesktopFootprintEngine(): SeriesDataEngine {
   let host: SeriesDataEngineHost | undefined;
   let active = false;
   let intervalMs = 60_000;
   let venue = activeVenue;
   let instrument = '';
-  let rowStep = 0.01 * ticksPerRow;
-  let engineTicksPerRow = ticksPerRow;
+  let rowStep = 0.01 * currentSettings.ticksPerRow;
+  let engineTicksPerRow = currentSettings.ticksPerRow;
   let tradeTickSize = 0.01;
   let contractMultiplier = 1;
   let activeSubscription: TradeFeedSubscription | undefined;
   let pendingSubscription: Promise<TradeFeedSubscription> | undefined;
-  let payload: FootprintData = { bars: [], step: rowStep, ticksPerRow };
+  let payload: FootprintPayload = {
+    barsByTime: new Map(),
+    step: rowStep,
+    ticksPerRow: currentSettings.ticksPerRow,
+    sourceKind: 'desktop-rust',
+    estimated: false,
+    unitLabel: { base: 'Coin', quote: 'USD' },
+    dataVersion: 0,
+  };
+  let dataVersion = 0;
   const data = new Map<number, Map<number, Level>>();
-  const repaint = () => { if (active && host) host.pushData(payload); };
   const processedEventIds = new Set<string>();
   let historyLoaded = false;
   let pendingUpdates: NormalizedTrade[] = [];
   let restartRequested = false;
 
-  const matching = (v: string, s: string) => v.toLowerCase() === venue && s.toUpperCase() === instrument;
-  const flush = () => {
+  const matching = (v: string, s: string) =>
+    v.toLowerCase() === venue && s.toUpperCase() === instrument;
+
+  const repaint = () => {
+    if (active && host) host.pushData({ ...payload });
+  };
+
+  const flush = (statusMessage?: string) => {
     if (!active || !host) return;
-    const bars = [...data.entries()].map(([time, levels]) => ({ time, levels: Object.fromEntries([...levels.entries()].map(([price, value]) => [String(price), { ...value }])) })).sort((a, b) => a.time - b.time);
-    payload = { bars, step: rowStep, ticksPerRow };
+    dataVersion++;
+    payload = {
+      barsByTime: finalizeFootprintBars(data),
+      step: rowStep,
+      ticksPerRow: engineTicksPerRow,
+      sourceKind: 'desktop-rust',
+      estimated: false,
+      unitLabel: { base: 'Coin', quote: 'USD' },
+      dataVersion,
+      statusMessage,
+    };
     host.pushData(payload);
   };
+
   const mergeUpdate = (event: NormalizedTrade) => {
-    if (!matching(event.venue, event.instrument) || processedEventIds.has(event.sourceEventId)) return;
+    if (!matching(event.venue, event.instrument) || processedEventIds.has(event.sourceEventId)) {
+      return;
+    }
     processedEventIds.add(event.sourceEventId);
-    if (processedEventIds.size > 100_000) processedEventIds.delete(processedEventIds.values().next().value!);
-    const tickSize = Math.max(tradeTickSize, Number.EPSILON);
-    const rowTicks = Math.max(1, engineTicksPerRow);
-    const step = tickSize * rowTicks;
-    const priceTick = Math.round(event.price / tickSize);
-    const rowIndex = Math.floor(priceTick / rowTicks);
-    const price = rowIndex * step + step / 2;
-    const barTime = Math.floor(event.timestampMs / intervalMs) * intervalMs;
-    let levels = data.get(barTime);
-    if (!levels) data.set(barTime, levels = new Map());
-    const level = levels.get(price) ?? { bid: 0, ask: 0, bidQuote: 0, askQuote: 0 };
-    const size = event.size * (Number.isFinite(event.contractMultiplier) ? event.contractMultiplier : contractMultiplier);
-    const quote = event.price * size;
-    if (event.aggressorSide === 'sell') { level.bid += size; level.bidQuote += quote; }
-    else { level.ask += size; level.askQuote += quote; }
-    levels.set(price, level);
+    if (processedEventIds.size > 100_000) {
+      processedEventIds.delete(processedEventIds.values().next().value!);
+    }
+    mergeTradeIntoBuckets(event, intervalMs, tradeTickSize, engineTicksPerRow, contractMultiplier, data);
     if (data.size > 2_000) data.delete(Math.min(...data.keys()));
     flush();
   };
+
   const releaseFeed = async () => {
     const sub = activeSubscription;
     activeSubscription = undefined;
-    if (sub) {
-      await sub.unsubscribe().catch(() => undefined);
-    }
+    if (sub) await sub.unsubscribe().catch(() => undefined);
     const pending = pendingSubscription;
     pendingSubscription = undefined;
     if (pending) {
-      await pending.then((resolved) => resolved.unsubscribe().catch(() => undefined), () => undefined);
+      await pending.then(
+        (resolved) => resolved.unsubscribe().catch(() => undefined),
+        () => undefined,
+      );
     }
   };
+
   const restart = async () => {
     if (!active || !host) return;
     restartRequested = true;
@@ -113,21 +201,31 @@ function createFootprintEngine(): SeriesDataEngine {
     restartRequested = false;
     await initialize();
   };
+
   const initialize = async () => {
     if (isGatewayVenue(venue) || venue === 'local') {
-      healthSink?.({ venue, instrument, status: 'unavailable', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'This data source has no aggressor-side trade feed. Quote tick counts and OHLCV bars cannot supply a volume footprint.' });
-      flush();
+      const msg =
+        'This desktop data source has no aggressor-side trade feed. Switch to a crypto venue or use web intrabar mode.';
+      healthSink?.({
+        venue,
+        instrument,
+        status: 'unavailable',
+        tradesStored: 0,
+        gapsDetected: 0,
+        gapDetectionAvailable: false,
+        historyNote: msg,
+      });
+      flush(msg);
       return;
     }
-    if (!active || !host || !platform.market.supportsFootprint || !platform.market.subscribeTradeFeed) {
-      healthSink?.({ venue, instrument, status: 'web-unavailable', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: 'Volume Footprint requires the desktop trade-level orderflow engine. Switch to Candles, Hollow Candles, or Bar Replay on web.' });
-      flush();
+    if (!active || !host || !platform.market.subscribeTradeFeed) {
+      flush('Waiting for market-data service…');
       return;
     }
     historyLoaded = false;
     pendingUpdates = [];
     try {
-      engineTicksPerRow = ticksPerRow;
+      engineTicksPerRow = currentSettings.ticksPerRow;
       const request = platform.market.subscribeTradeFeed(
         { venue, instrument, barIntervalMs: intervalMs, ticksPerRow: engineTicksPerRow },
         {
@@ -156,7 +254,20 @@ function createFootprintEngine(): SeriesDataEngine {
       processedEventIds.clear();
       for (const id of history.sourceEventIds) processedEventIds.add(id);
       for (const bar of history.bars) {
-        data.set(bar.time, new Map(bar.levels.map((level) => [level.price, { bid: level.bid, ask: level.ask, bidQuote: level.bidQuote, askQuote: level.askQuote }])));
+        data.set(
+          bar.time,
+          new Map(
+            bar.levels.map((level) => [
+              level.price,
+              {
+                bid: level.bid,
+                ask: level.ask,
+                bidQuote: level.bidQuote,
+                askQuote: level.askQuote,
+              },
+            ]),
+          ),
+        );
       }
       while (data.size > 2_000) data.delete(Math.min(...data.keys()));
       historyLoaded = true;
@@ -178,94 +289,440 @@ function createFootprintEngine(): SeriesDataEngine {
     } catch (error) {
       historyLoaded = true;
       pendingUpdates = [];
-      healthSink?.({ venue, instrument, status: 'error', tradesStored: 0, gapsDetected: 0, gapDetectionAvailable: false, historyNote: String(error) });
+      const errText = String(error);
+      healthSink?.({
+        venue,
+        instrument,
+        status: 'error',
+        tradesStored: 0,
+        gapsDetected: 0,
+        gapDetectionAvailable: false,
+        historyNote: errText,
+        lastError: errText,
+      });
+      flush(errText);
     }
   };
+
   return {
     start(nextHost: SeriesDataEngineHost) {
-      host = nextHost; active = true;
+      host = nextHost;
+      active = true;
       venue = (host.data.resolve(host.symbol)?.provider ?? activeVenue) as TradeVenue;
-      instrument = host.symbol.toUpperCase().split(':').pop()!.replace(/[^A-Z0-9:/_-]/g, '');
-      intervalMs = intervalMilliseconds(host.timeframe);
-      data.clear(); payload = { bars: [], step: rowStep, ticksPerRow };
-      activeRestarts.add(restart); activePainters.add(repaint);
+      instrument = host.symbol.toUpperCase().split(':').pop()!.replace(/[^A-Z0-9:/_.-]/g, '');
+      intervalMs = intervalMsFromTimeframe(host.timeframe);
+      data.clear();
+      activeRebuckets.add(restart);
+      activePainters.add(repaint);
       void initialize();
     },
-    suspend() { active = false; activeRestarts.delete(restart); void releaseFeed(); },
-    resume() { if (host) { active = true; activeRestarts.add(restart); activePainters.add(repaint); void initialize(); } },
-    stop() { active = false; activeRestarts.delete(restart); activePainters.delete(repaint); void releaseFeed(); data.clear(); processedEventIds.clear(); pendingUpdates = []; },
+    suspend() {
+      active = false;
+      activeRebuckets.delete(restart);
+      void releaseFeed();
+    },
+    resume() {
+      if (host) {
+        active = true;
+        activeRebuckets.add(restart);
+        activePainters.add(repaint);
+        void initialize();
+      }
+    },
+    stop() {
+      active = false;
+      activeRebuckets.delete(restart);
+      activePainters.delete(repaint);
+      void releaseFeed();
+      data.clear();
+      processedEventIds.clear();
+      pendingUpdates = [];
+    },
   };
 }
 
-registerChartType({ id: 'footprint', label: 'Volume Footprint', basePainting: 'none', dataEngine: createFootprintEngine });
+function createWebFootprintEngine(): SeriesDataEngine {
+  let host: SeriesDataEngineHost | undefined;
+  let active = false;
+  let intervalMs = 60_000;
+  let venue: TradeVenue = activeVenue;
+  let instrument = '';
+  let tickSize = 0.01;
+  let sourceKind: FootprintDataSourceKind = 'intrabar-ticks';
+  let estimated = true;
+  let quoteCurrency = 'USD';
+  let historyNote = '';
+  let lastViewportRange: { from: number; to: number } | null = null;
+  let viewportDebounce: ReturnType<typeof setTimeout> | null = null;
+  let livePollTimer: ReturnType<typeof setTimeout> | null = null;
+  let fetchController: AbortController | null = null;
+  let unsubscribeLiveTrades: (() => void) | null = null;
+
+  const subCandlesByTime = new Map<number, IntrabarCandle>();
+  const liveTrades: NormalizedTrade[] = [];
+  const seenTradeIds = new Set<string>();
+  const fetchedWindows: Array<[number, number]> = [];
+
+  let payload: FootprintPayload = {
+    barsByTime: new Map(),
+    step: tickSize * currentSettings.ticksPerRow,
+    ticksPerRow: currentSettings.ticksPerRow,
+    sourceKind,
+    estimated,
+    unitLabel: { base: 'Coin', quote: 'USD' },
+    dataVersion: 0,
+  };
+  let dataVersion = 0;
+
+  const repaint = () => {
+    if (active && host) host.pushData({ ...payload });
+  };
+
+  const rebucketAndPush = (statusMessage?: string) => {
+    if (!active || !host) return;
+    const ticksPerRow = currentSettings.ticksPerRow;
+    const step = tickSize * ticksPerRow;
+    const raw = new Map<number, Map<number, Level>>();
+
+    // Track the latest timestamp covered by sub-candles so live trades only augment newer/forming data
+    let latestSubCandleEnd = 0;
+    const { subIntervalMs } = selectSubGranularity(intervalMs, venue);
+
+    for (const sub of subCandlesByTime.values()) {
+      distributeIntrabarCandle(sub, intervalMs, tickSize, ticksPerRow, raw);
+      const end = sub.time + subIntervalMs;
+      if (end > latestSubCandleEnd) latestSubCandleEnd = end;
+    }
+
+    // Merge live Binance aggTrades for timestamps newer than the last fetched sub-candle
+    for (const trade of liveTrades) {
+      if (trade.timestampMs >= latestSubCandleEnd - subIntervalMs) {
+        mergeTradeIntoBuckets(trade, intervalMs, tickSize, ticksPerRow, 1, raw);
+      }
+    }
+
+    const barsByTime = finalizeFootprintBars(raw);
+    dataVersion++;
+    payload = {
+      barsByTime,
+      step,
+      ticksPerRow,
+      sourceKind,
+      estimated,
+      unitLabel: {
+        base: venue === 'oanda' ? 'Ticks' : 'Coin',
+        quote: quoteCurrency,
+      },
+      dataVersion,
+      statusMessage,
+    };
+    host.pushData(payload);
+  };
+
+  const isRangeCovered = (fromMs: number, toMs: number): boolean => {
+    for (const [start, end] of fetchedWindows) {
+      if (start <= fromMs && end >= toMs) return true;
+    }
+    return false;
+  };
+
+  const recordCovered = (fromMs: number, toMs: number) => {
+    fetchedWindows.push([fromMs, toMs]);
+    if (fetchedWindows.length > 24) fetchedWindows.shift();
+  };
+
+  const loadRange = async (fromMs: number, toMs: number, force = false) => {
+    if (!active || !host) return;
+    const safeTo = Math.max(fromMs + intervalMs, toMs);
+    if (!force && isRangeCovered(fromMs, safeTo)) return;
+
+    fetchController?.abort();
+    fetchController = new AbortController();
+    const { signal } = fetchController;
+
+    host.pushPending([[fromMs, safeTo]]);
+
+    try {
+      const bars = host.bars();
+      const samplePrice = bars.length > 0 ? bars[bars.length - 1].close : undefined;
+      tickSize = inferTickSize(venue, instrument, samplePrice);
+
+      const result = await fetchWebIntrabarCandles({
+        venue,
+        symbol: instrument,
+        barIntervalMs: intervalMs,
+        fromMs,
+        toMs: safeTo,
+        fallbackGetBars: (tf, f, t) =>
+          platform.market.getBars(venue, instrument, tf, { from: f, to: t, limit: 1500 }),
+        signal,
+      });
+
+      if (!active || signal.aborted) return;
+
+      sourceKind = result.sourceKind;
+      estimated = result.estimated;
+      quoteCurrency = result.quoteCurrency;
+      historyNote = result.historyNote;
+
+      for (const c of result.candles) {
+        subCandlesByTime.set(c.time, c);
+      }
+      // Keep memory bounded (~18k sub-candles max)
+      if (subCandlesByTime.size > 18_000) {
+        const sortedTimes = [...subCandlesByTime.keys()].sort((a, b) => a - b);
+        const dropCount = subCandlesByTime.size - 15_000;
+        for (let i = 0; i < dropCount; i++) subCandlesByTime.delete(sortedTimes[i]);
+      }
+
+      if (result.candles.length > 0) {
+        recordCovered(fromMs, safeTo);
+      }
+
+      const allTimes = [...subCandlesByTime.keys()];
+      const covStart = allTimes.length ? Math.min(...allTimes) : null;
+      const covEnd = allTimes.length ? Math.max(...allTimes) : null;
+
+      healthSink?.({
+        venue,
+        instrument,
+        status: 'live',
+        coverageStartMs: covStart,
+        coverageEndMs: covEnd,
+        tradesStored: subCandlesByTime.size + liveTrades.length,
+        gapsDetected: 0,
+        gapDetectionAvailable: false,
+        quoteCurrency,
+        historyNote,
+      });
+
+      host.pushPending([]);
+      rebucketAndPush(
+        result.candles.length === 0 && subCandlesByTime.size === 0
+          ? result.historyNote
+          : undefined,
+      );
+    } catch (error) {
+      if (!active || signal.aborted) return;
+      host.pushPending([]);
+      const message = error instanceof Error ? error.message : String(error);
+      healthSink?.({
+        venue,
+        instrument,
+        status: 'error',
+        tradesStored: subCandlesByTime.size,
+        gapsDetected: 0,
+        gapDetectionAvailable: false,
+        quoteCurrency,
+        historyNote: message,
+        lastError: message,
+      });
+      rebucketAndPush(subCandlesByTime.size === 0 ? message : undefined);
+    }
+  };
+
+  const computeInitialWindow = (): { fromMs: number; toMs: number } => {
+    const bars = host?.bars() ?? [];
+    if (bars.length > 0) {
+      const lastBar = bars[bars.length - 1];
+      const windowBars = Math.min(bars.length, 45);
+      const firstBar = bars[Math.max(0, bars.length - windowBars)];
+      return {
+        fromMs: firstBar.time,
+        toMs: lastBar.time + intervalMs,
+      };
+    }
+    const now = Date.now();
+    return {
+      fromMs: now - intervalMs * 40,
+      toMs: now,
+    };
+  };
+
+  const stopLiveFeeds = () => {
+    if (viewportDebounce) {
+      clearTimeout(viewportDebounce);
+      viewportDebounce = null;
+    }
+    if (livePollTimer) {
+      clearTimeout(livePollTimer);
+      livePollTimer = null;
+    }
+    fetchController?.abort();
+    fetchController = null;
+    unsubscribeLiveTrades?.();
+    unsubscribeLiveTrades = null;
+  };
+
+  const startLiveFeeds = () => {
+    if (!active || !host || !host.live) return;
+
+    const handleLiveTrade = (trade: NormalizedTrade) => {
+      if (!active || seenTradeIds.has(trade.sourceEventId)) return;
+      seenTradeIds.add(trade.sourceEventId);
+      liveTrades.push(trade);
+      if (liveTrades.length > 25_000) {
+        const removed = liveTrades.splice(0, 5_000);
+        for (const item of removed) seenTradeIds.delete(item.sourceEventId);
+      }
+      rebucketAndPush();
+    };
+
+    const handleLiveHealth = (partial: Partial<FeedHealth>) => {
+      if (!active) return;
+      healthSink?.({
+        venue,
+        instrument,
+        status: partial.status ?? 'live',
+        lastMessageMs: partial.lastMessageMs,
+        tradesStored: subCandlesByTime.size + liveTrades.length,
+        gapsDetected: 0,
+        gapDetectionAvailable: false,
+        quoteCurrency,
+        historyNote: historyNote || `${venue.toUpperCase()} live trade orderflow`,
+      });
+    };
+
+    if (venue === 'binance') {
+      unsubscribeLiveTrades = subscribeBinanceAggTrades(instrument, handleLiveTrade, handleLiveHealth);
+      return;
+    }
+    if (venue === 'coinbase') {
+      unsubscribeLiveTrades = subscribeCoinbaseMatches(instrument, handleLiveTrade, handleLiveHealth);
+      return;
+    }
+    if (venue === 'hyperliquid') {
+      unsubscribeLiveTrades = subscribeHyperliquidTrades(instrument, handleLiveTrade, handleLiveHealth);
+      return;
+    }
+
+    // For OANDA: poll forming bar's sub-candles every 6 seconds
+    const schedulePoll = () => {
+      if (!active || !host?.live) return;
+      livePollTimer = setTimeout(async () => {
+        if (!active || !host?.live) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          schedulePoll();
+          return;
+        }
+        const now = Date.now();
+        await loadRange(now - intervalMs * 2, now, true);
+        schedulePoll();
+      }, 6_000);
+    };
+    schedulePoll();
+  };
+
+  const bootstrap = () => {
+    const win = lastViewportRange
+      ? { fromMs: lastViewportRange.from - intervalMs * 4, toMs: lastViewportRange.to + intervalMs * 2 }
+      : computeInitialWindow();
+    void loadRange(win.fromMs, win.toMs, false);
+    startLiveFeeds();
+  };
+
+  return {
+    start(nextHost: SeriesDataEngineHost) {
+      host = nextHost;
+      active = true;
+      venue = (host.data.resolve(host.symbol)?.provider ?? activeVenue) as TradeVenue;
+      instrument = host.symbol.toUpperCase().split(':').pop()!.replace(/[^A-Z0-9:/_.-]/g, '');
+      intervalMs = intervalMsFromTimeframe(host.timeframe);
+      subCandlesByTime.clear();
+      liveTrades.length = 0;
+      seenTradeIds.clear();
+      fetchedWindows.length = 0;
+      lastViewportRange = null;
+      activeRebuckets.add(rebucketAndPush);
+      activePainters.add(repaint);
+      bootstrap();
+    },
+    onViewport(range: { from: number; to: number }) {
+      if (!active || !host) return;
+      lastViewportRange = range;
+      if (viewportDebounce) clearTimeout(viewportDebounce);
+      viewportDebounce = setTimeout(() => {
+        if (!active || !host) return;
+        const pad = intervalMs * 4;
+        const bars = host.bars();
+        const maxBarTime = bars.length > 0 ? bars[bars.length - 1].time + intervalMs : range.to;
+        const clampedTo = Math.min(range.to + pad, maxBarTime);
+        const clampedFrom = Math.max(0, range.from - pad);
+        if (clampedTo > clampedFrom) {
+          void loadRange(clampedFrom, clampedTo, false);
+        }
+      }, 220);
+    },
+    onBars() {
+      if (!active || !host) return;
+      // In Bar Replay, stepping reveals new bars; ensure their range is loaded
+      const bars = host.bars();
+      if (bars.length === 0) return;
+      const last = bars[bars.length - 1];
+      if (!payload.barsByTime.has(Math.floor(last.time / intervalMs) * intervalMs)) {
+        const fromMs = bars[Math.max(0, bars.length - 25)].time;
+        void loadRange(fromMs, last.time + intervalMs, false);
+      } else {
+        repaint();
+      }
+    },
+    suspend() {
+      active = false;
+      activeRebuckets.delete(rebucketAndPush);
+      stopLiveFeeds();
+    },
+    resume() {
+      if (!host) return;
+      active = true;
+      activeRebuckets.add(rebucketAndPush);
+      activePainters.add(repaint);
+      rebucketAndPush();
+      startLiveFeeds();
+    },
+    stop() {
+      active = false;
+      activeRebuckets.delete(rebucketAndPush);
+      activePainters.delete(repaint);
+      stopLiveFeeds();
+      subCandlesByTime.clear();
+      liveTrades.length = 0;
+      seenTradeIds.clear();
+      fetchedWindows.length = 0;
+    },
+  };
+}
+
+function createFootprintEngine(): SeriesDataEngine {
+  return platform.target === 'desktop'
+    ? createDesktopFootprintEngine()
+    : createWebFootprintEngine();
+}
+
+registerChartType({
+  id: 'footprint',
+  label: 'Volume Footprint',
+  basePainting: 'none',
+  dataEngine: createFootprintEngine,
+});
+
 registerRendererLayer({
-  id: 'footprint', placement: 'above-data', repaintOnCursor: true,
+  id: 'footprint',
+  placement: 'above-data',
+  repaintOnCursor: true,
   create() {
     let canvas: HTMLCanvasElement | undefined;
     return {
-      mount(element) { canvas = element; },
+      mount(element) {
+        canvas = element;
+      },
       render(args: RendererLayerArgs) {
         const context = canvas?.getContext('2d');
         if (!canvas || !context) return;
-        const dpr = args.coords.dpr || 1;
-        const width = canvas.width / dpr;
-        const height = canvas.height / dpr;
-        context.setTransform(dpr, 0, 0, dpr, 0, 0);
-        context.clearRect(0, 0, width, height);
-        if (args.priceStyle !== 'footprint') return;
-        const payload = args.data as FootprintData | undefined;
-        if (!payload?.bars.length || !args.bars.length) {
-          context.fillStyle = args.theme.textColor;
-          context.font = '10px Inter, sans-serif';
-          context.fillText(
-            platform.market.supportsFootprint
-              ? 'Waiting for market-data service…'
-              : 'Volume Footprint requires the desktop app. Switch chart style to Candles for live web feeds.',
-            18,
-            24,
-          );
-          return;
-        }
-        const byTime = new Map<number, BarFootprint>(payload.bars.map((bar): [number, BarFootprint] => [bar.time, bar]));
-        const maxTotal = Math.max(1, ...payload.bars.flatMap((bar) => Object.entries(bar.levels).map(([, value]) => unit === 'quote' ? value.bidQuote + value.askQuote : value.bid + value.ask)));
-        const step = payload.step || 0.01;
-        const interval = args.coords.barInterval;
-        const visible: Array<{ x: number; width: number; levels: Array<[number, Level]> }> = [];
-        args.bars.forEach((bar, index) => {
-          const footprint = byTime.get(Math.floor(bar.time / interval) * interval);
-          if (!footprint) return;
-          const x0 = args.coords.logicalToX(index - 0.42); const x1 = args.coords.logicalToX(index + 0.42);
-          const x = Math.min(x0, x1); const barWidth = Math.max(9, Math.abs(x1 - x0));
-          if (x + barWidth < 0 || x > width) return;
-          visible.push({ x, width: barWidth, levels: Object.entries(footprint.levels).map(([price, value]) => [Number(price), value] as [number, Level]).sort((a, b) => b[0] - a[0]) });
-        });
-        for (const candle of visible) {
-          const half = mode === 'split' ? candle.width / 2 : candle.width;
-          for (const [price, value] of candle.levels) {
-            const top = args.coords.priceToY(price + step / 2, args.scale, args.bounds);
-            const bottom = args.coords.priceToY(price - step / 2, args.scale, args.bounds);
-            const cellTop = Math.max(args.bounds.top, Math.min(top, bottom));
-            const cellHeight = Math.max(10, Math.min(args.bounds.height, Math.abs(bottom - top)));
-            if (cellTop + cellHeight < args.bounds.top || cellTop > args.bounds.top + args.bounds.height) continue;
-            const bid = unit === 'quote' ? value.bidQuote : value.bid;
-            const ask = unit === 'quote' ? value.askQuote : value.ask;
-            const total = bid + ask;
-            if (mode === 'split') {
-              context.fillStyle = `rgba(119,127,137,${0.2 + Math.min(0.65, bid / maxTotal * 1.2)})`; context.fillRect(candle.x, cellTop, half - 1, cellHeight - 1);
-              context.fillStyle = `rgba(177,100,79,${0.2 + Math.min(0.65, ask / maxTotal * 1.2)})`; context.fillRect(candle.x + half, cellTop, half - 1, cellHeight - 1);
-              if (cellHeight >= 12 && half >= 22) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(bid), candle.x + half / 2, cellTop + cellHeight / 2); context.fillText(formatVolume(ask), candle.x + half + half / 2, cellTop + cellHeight / 2); }
-            } else if (mode === 'delta') {
-              const delta = ask - bid; context.fillStyle = delta >= 0 ? `rgba(188,104,82,${0.22 + Math.abs(delta) / Math.max(1, total) * 0.68})` : `rgba(104,128,145,${0.22 + Math.abs(delta) / Math.max(1, total) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
-              if (cellHeight >= 12 && candle.width >= 23) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(delta), candle.x + candle.width / 2, cellTop + cellHeight / 2); }
-            } else {
-              context.fillStyle = `rgba(153,158,164,${0.15 + Math.min(1, total / maxTotal) * 0.68})`; context.fillRect(candle.x, cellTop, candle.width - 1, cellHeight - 1);
-              if (cellHeight >= 12 && candle.width >= 23) { context.fillStyle = args.theme.textColor; context.font = '9px "Roboto Mono",monospace'; context.textAlign = 'center'; context.textBaseline = 'middle'; context.fillText(formatVolume(total), candle.x + candle.width / 2, cellTop + cellHeight / 2); }
-            }
-          }
-        }
-        context.textAlign = 'start';
+        renderFootprintFrame(context, canvas, args, currentSettings);
       },
-      destroy() { canvas = undefined; },
+      destroy() {
+        canvas = undefined;
+      },
     };
   },
 });

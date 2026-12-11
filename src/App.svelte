@@ -58,7 +58,17 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   import { captureChartPng } from './chart-screenshot';
   import { installDrawingEnhancements } from './drawing-tv-style';
   import './footprint';
-  import { setFootprintMode, setFootprintTicks, setFootprintUnit, type FootprintMode, type FootprintUnit, setTradeVenue, type TradeVenue, type FeedHealth, setFeedHealthSink } from './footprint';
+  import FootprintSettingsModal from './FootprintSettingsModal.svelte';
+  import {
+    getFootprintSettings,
+    hydrateFootprintSettings,
+    updateFootprintSettings,
+    type FootprintSettings,
+    setTradeVenue,
+    type TradeVenue,
+    type FeedHealth,
+    setFeedHealthSink,
+  } from './footprint';
   import { ArrowLeftRight, Bell, CalendarDays, ChevronLeft, ChevronRight, ChevronDown, Camera, Eye, Minus, Settings2, Square, Undo2, CandlestickChart, X, SlidersHorizontal, Search, Layers, Target, Star, SkipForward, Play, Pause, MousePointer2, LogOut, Upload, Download, HardDrive } from 'lucide-svelte';
   let chartHost: HTMLDivElement;
   let chartArea: HTMLElement;
@@ -164,6 +174,8 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   let quoteRefreshActive = false;
   let quoteRefreshPending = false;
   let styleMenuOpen = false;
+  let viewAsMenuOpen = false;
+  let lastStandardStyle: ChartStyleId = 'candles';
   let backupMenuOpen = false;
   let backupBusy = false;
   let backupError = '';
@@ -175,9 +187,7 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   let screenshotNotice = '';
   let screenshotNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let settingsOpen = false;
-  let settingsDialogPosition: { left: number; top: number } | undefined;
-  let settingsDialogDrag: { pointerId: number; startX: number; startY: number; left: number; top: number; dialog: HTMLDialogElement; container: HTMLElement } | undefined;
-  let settingsTab = 'General';
+  let footprintSettings: FootprintSettings = getFootprintSettings();
   let status = 'Connecting · Binance Spot';
   let feedHealth: FeedHealth | undefined;
   setFeedHealthSink((next) => { if (next.venue !== venueId || next.instrument !== symbol) return; feedHealth = next; status = next.status === 'live' ? `Live · ${venue}` : next.status === 'error' ? `Feed issue · ${venue}` : `${next.status} · ${venue}`; });
@@ -188,9 +198,6 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   let customRangeStart = '';
   let customRangeEnd = '';
-  let footprintMode: FootprintMode = 'split';
-  let footprintUnit: FootprintUnit = 'quote';
-  let tickCount = 15;
   type ReplayMode = 'off' | 'pick' | 'replay';
   type ReplayState = { mode: ReplayMode; start: number | null; playing: boolean; speed: 0 | 1 | 2 | 3 | 4 };
   let replayState: ReplayState = { mode: 'off', start: null, playing: false, speed: 2 };
@@ -202,12 +209,6 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   let replayNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   const replaySpeeds = [100, 333, 1000, 3000, 10000] as const;
   const replaySpeedLabels = ['10/s', '3/s', '1/s', '1/3s', '1/10s'];
-  const tabs = ['General', 'Profile', 'Imbalance', 'Color', 'Advanced'];
-  const modes: { id: FootprintMode; name: string; hint: string }[] = [
-    { id: 'split', name: 'Split Bar', hint: 'Bid and ask volume side by side' },
-    { id: 'delta', name: 'Delta', hint: 'Net aggressor volume per price level' },
-    { id: 'total', name: 'Total Volume', hint: 'Combined traded volume per level' }
-  ];
   const intervals = ['1m', '5m', '15m', '1h', '4h', '1D'];
   onMount(() => {
     let disposed = false;
@@ -215,6 +216,7 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
     void (async () => {
       await platform.storage.hydrate();
       if (disposed) return;
+      footprintSettings = hydrateFootprintSettings();
       try { panelOpen = platform.storage.getItem(rightPanelKey) === 'open'; } catch { panelOpen = false; }
       try {
         watchlists = readWatchlists(platform.storage);
@@ -934,9 +936,26 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
   }
   function chooseStyle(style: ChartStyleId) {
     if (!vela) return;
+    if (style !== 'footprint') lastStandardStyle = style;
     chartStyle = style;
     styleMenuOpen = false;
+    viewAsMenuOpen = false;
     workspace?.active.setPriceStyle(style);
+  }
+  function openFootprintFromViewAs() {
+    viewAsMenuOpen = false;
+    if (chartStyle !== 'footprint') chooseStyle('footprint');
+  }
+  function openFootprintSettingsFromViewAs() {
+    viewAsMenuOpen = false;
+    if (chartStyle !== 'footprint') chooseStyle('footprint');
+    indicatorsOpen = false;
+    appearanceOpen = false;
+    settingsOpen = true;
+  }
+  function handleFootprintSettingsChange(next: FootprintSettings) {
+    footprintSettings = next;
+    updateFootprintSettings(next);
   }
   function chooseWorkspaceLayout(id: string) {
     if (!workspace) return;
@@ -1049,58 +1068,6 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
     const { stacking, series, ...defaults } = defaultAppearance;
     vela?.renderer.applyConfig({ ...defaults, series: { style: chartStyle, spacing: series.spacing } });
     applyExtras({ ...structuredClone(defaultExtras), drawingTools: extras.drawingTools });
-  }
-  function chooseMode(next: FootprintMode) { footprintMode = next; setFootprintMode(next); }
-  function chooseUnit(next: FootprintUnit) { footprintUnit = next; setFootprintUnit(next); }
-  function changeTicks(value: number) { tickCount = Math.max(1, Math.min(100, value || 1)); setFootprintTicks(tickCount); }
-  function startSettingsDialogDrag(event: PointerEvent) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
-    const titlebar = event.currentTarget as HTMLElement;
-    const dialog = titlebar.closest('dialog');
-    const container = dialog?.parentElement;
-    if (!dialog || !container) return;
-    const dialogRect = dialog.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const left = dialogRect.left - containerRect.left;
-    const top = dialogRect.top - containerRect.top;
-    settingsDialogPosition = { left, top };
-    settingsDialogDrag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, left, top, dialog, container };
-    titlebar.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  }
-  function moveSettingsDialog(event: PointerEvent) {
-    const drag = settingsDialogDrag;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const containerRect = drag.container.getBoundingClientRect();
-    const dialogRect = drag.dialog.getBoundingClientRect();
-    const maxLeft = Math.max(0, containerRect.width - dialogRect.width);
-    const maxTop = Math.max(0, containerRect.height - dialogRect.height);
-    settingsDialogPosition = {
-      left: Math.max(0, Math.min(maxLeft, drag.left + event.clientX - drag.startX)),
-      top: Math.max(0, Math.min(maxTop, drag.top + event.clientY - drag.startY)),
-    };
-  }
-  function endSettingsDialogDrag(event: PointerEvent) {
-    if (settingsDialogDrag?.pointerId !== event.pointerId) return;
-    settingsDialogDrag = undefined;
-  }
-  function nudgeSettingsDialog(event: KeyboardEvent) {
-    if ((event.target as HTMLElement).closest('button')) return;
-    const offsets: Record<string, [number, number]> = { ArrowUp: [0, -12], ArrowDown: [0, 12], ArrowLeft: [-12, 0], ArrowRight: [12, 0] };
-    const offset = offsets[event.key];
-    if (!offset) return;
-    const titlebar = event.currentTarget as HTMLElement;
-    const dialog = titlebar.closest('dialog');
-    const container = dialog?.parentElement;
-    if (!dialog || !container) return;
-    event.preventDefault();
-    const dialogRect = dialog.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const current = settingsDialogPosition ?? { left: dialogRect.left - containerRect.left, top: dialogRect.top - containerRect.top };
-    settingsDialogPosition = {
-      left: Math.max(0, Math.min(Math.max(0, containerRect.width - dialogRect.width), current.left + offset[0])),
-      top: Math.max(0, Math.min(Math.max(0, containerRect.height - dialogRect.height), current.top + offset[1])),
-    };
   }
   function clearAllDrawings() {
     if (!vela) return;
@@ -1602,7 +1569,7 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
     else if (event.shiftKey && event.key === 'ArrowDown') { event.preventDefault(); replayToggle(); }
   }
 </script>
-<svelte:window onkeydown={(event) => { onReplayKeydown(event); if (event.key === 'Escape') { if (styleMenuOpen) { styleMenuOpen = false; document.querySelector<HTMLButtonElement>('.chart-style')?.focus(); } if (layoutMenuOpen) { layoutMenuOpen = false; layoutMenuTriggerEl?.focus(); } if (timeframeMenuOpen) { const anchor = timeframeMenuAnchor; timeframeMenuOpen = false; timeframeMenuAnchor = null; if (anchor) workspace?.cell(anchor.cellId)?.host.querySelector<HTMLElement>('.vela-statusline .vela-sl-meta')?.focus(); else document.querySelector<HTMLButtonElement>('.timeframe-picker-trigger')?.focus(); } rangePickerOpen = false; timezonePickerOpen = false; screenshotMenuOpen = false; backupMenuOpen = false; } }} onclick={(event) => { const target = event.target as Element; if (!target.closest('.layout-picker')) layoutMenuOpen = false; if (!target.closest('.style-picker')) styleMenuOpen = false; if (!target.closest('.timeframe-picker')) { timeframeMenuOpen = false; timeframeMenuAnchor = null; } if (!target.closest('.range-picker-anchor')) rangePickerOpen = false; if (!target.closest('.clock-control')) timezonePickerOpen = false; if (!target.closest('.screenshot-picker')) screenshotMenuOpen = false; if (!target.closest('.backup-picker')) backupMenuOpen = false; }} onresize={repositionTimeframeMenu}/>
+<svelte:window onkeydown={(event) => { onReplayKeydown(event); if (event.key === 'Escape') { if (styleMenuOpen) { styleMenuOpen = false; document.querySelector<HTMLButtonElement>('.chart-style')?.focus(); } if (viewAsMenuOpen) viewAsMenuOpen = false; if (layoutMenuOpen) { layoutMenuOpen = false; layoutMenuTriggerEl?.focus(); } if (timeframeMenuOpen) { const anchor = timeframeMenuAnchor; timeframeMenuOpen = false; timeframeMenuAnchor = null; if (anchor) workspace?.cell(anchor.cellId)?.host.querySelector<HTMLElement>('.vela-statusline .vela-sl-meta')?.focus(); else document.querySelector<HTMLButtonElement>('.timeframe-picker-trigger')?.focus(); } rangePickerOpen = false; timezonePickerOpen = false; screenshotMenuOpen = false; backupMenuOpen = false; } }} onclick={(event) => { const target = event.target as Element; if (!target.closest('.layout-picker')) layoutMenuOpen = false; if (!target.closest('.style-picker')) styleMenuOpen = false; if (!target.closest('.view-as-picker')) viewAsMenuOpen = false; if (!target.closest('.timeframe-picker')) { timeframeMenuOpen = false; timeframeMenuAnchor = null; } if (!target.closest('.range-picker-anchor')) rangePickerOpen = false; if (!target.closest('.clock-control')) timezonePickerOpen = false; if (!target.closest('.screenshot-picker')) screenshotMenuOpen = false; if (!target.closest('.backup-picker')) backupMenuOpen = false; }} onresize={repositionTimeframeMenu}/>
 <svelte:head>{#if platform.target !== 'web'}<title>{platform.appName} — {pillSymbol}</title>{/if}</svelte:head>
 <input bind:this={csvFileInput} type="file" accept=".csv,.json,text/csv,application/json" hidden onchange={handleLocalDataUpload}/>
 <input bind:this={backupFileInput} type="file" accept=".json,application/json" hidden onchange={handleBackupImport}/>
@@ -1674,7 +1641,7 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
         </div>
       {/if}
     </div><button class:sync-active={symbolSync} aria-label="Link symbols across charts" aria-pressed={symbolSync} title="Link symbols across charts" onclick={() => setSymbolSync(!symbolSync)}><ArrowLeftRight size={13}/></button><button class:sync-active={crosshairSync} aria-label="Synchronize crosshairs" aria-pressed={crosshairSync} title="Synchronize crosshairs" onclick={() => setCrosshairSync(!crosshairSync)}><Target size={13}/></button><button class:sync-active={drawingsSync} aria-label="Synchronize drawings on matching instruments" aria-pressed={drawingsSync} title="Synchronize drawings on matching instruments" onclick={() => setDrawingsSync(!drawingsSync)}><Layers size={13}/></button></div>
-    <div class="top-spacer"></div>{#if chartStyle === 'footprint'}<button class="top-action top-action-footprint" onclick={() => { indicatorsOpen = false; appearanceOpen = false; settingsOpen = true; }}><SlidersHorizontal size={13}/><span>Footprint</span></button>{/if}<button class="top-action top-action-indicators" aria-label="Indicators" aria-expanded={indicatorsOpen} title="Indicators" onclick={() => { appearanceOpen = false; settingsOpen = false; styleMenuOpen = false; vela?.renderer.closeDialogs(); indicatorsOpen = !indicatorsOpen; }}><SlidersHorizontal size={13}/><span>Indicators</span></button><button class="top-action top-action-alert" aria-label="Create price alert" title="Create price alert" onclick={() => openCreateAlert()}><Bell size={13}/><span>Alert</span></button><button class="top-action top-action-replay replay-toolbar-button" class:replay-active={replayState.mode !== 'off'} disabled={layoutId !== '1'} title={layoutId === '1' ? 'Bar Replay' : 'Replay is available in single-chart layout only'} onclick={() => replayState.mode === 'off' ? beginReplayPick() : replayState.mode === 'pick' ? replayStop() : replaySelectBar()}><SkipForward size={13}/><span>Replay</span></button><button class="top-action top-action-secondary" title="View as"><Eye size={13}/><span>View as</span></button><div class="screenshot-picker"><button class="top-icon" aria-label="Chart snapshot" aria-haspopup="menu" aria-expanded={screenshotMenuOpen} title="Chart snapshot" onclick={() => { screenshotError = ''; screenshotMenuOpen = !screenshotMenuOpen; }}><Camera size={14}/></button>{#if screenshotMenuOpen}<div class="screenshot-menu" role="menu" aria-label="Chart snapshot actions"><button role="menuitem" disabled={screenshotBusy} onclick={() => void copyChartImage()}>Copy Image</button><button role="menuitem" disabled={screenshotBusy} onclick={() => void downloadChartImage()}>Download Image</button>{#if screenshotError}<small role="alert">{screenshotError}</small>{/if}</div>{/if}</div><button class="top-icon" aria-label="Chart settings" title="Chart settings" onclick={() => { indicatorsOpen = false; settingsOpen = false; appearanceOpen = !appearanceOpen; }}><Settings2 size={14}/></button>
+    <div class="top-spacer"></div>{#if chartStyle === 'footprint'}<button class="top-action top-action-footprint" onclick={() => { indicatorsOpen = false; appearanceOpen = false; settingsOpen = true; }}><SlidersHorizontal size={13}/><span>FP Settings</span></button>{/if}<button class="top-action top-action-indicators" aria-label="Indicators" aria-expanded={indicatorsOpen} title="Indicators" onclick={() => { appearanceOpen = false; settingsOpen = false; styleMenuOpen = false; vela?.renderer.closeDialogs(); indicatorsOpen = !indicatorsOpen; }}><SlidersHorizontal size={13}/><span>Indicators</span></button><button class="top-action top-action-alert" aria-label="Create price alert" title="Create price alert" onclick={() => openCreateAlert()}><Bell size={13}/><span>Alert</span></button><button class="top-action top-action-replay replay-toolbar-button" class:replay-active={replayState.mode !== 'off'} disabled={layoutId !== '1'} title={layoutId === '1' ? 'Bar Replay' : 'Replay is available in single-chart layout only'} onclick={() => replayState.mode === 'off' ? beginReplayPick() : replayState.mode === 'pick' ? replayStop() : replaySelectBar()}><SkipForward size={13}/><span>Replay</span></button><div class="view-as-picker"><button class="top-action top-action-secondary" class:view-as-active={chartStyle === 'footprint'} type="button" aria-haspopup="menu" aria-expanded={viewAsMenuOpen} title="View as" onclick={() => { styleMenuOpen = false; screenshotMenuOpen = false; viewAsMenuOpen = !viewAsMenuOpen; }}><Eye size={13}/><span>{chartStyle === 'footprint' ? 'Footprint' : 'View as'}</span><ChevronDown size={10}/></button>{#if viewAsMenuOpen}<div class="view-as-menu" role="menu" aria-label="View chart as"><div class="view-as-heading">VIEW CHART AS</div><button role="menuitemradio" aria-checked={chartStyle !== 'footprint'} class:menu-selected={chartStyle !== 'footprint'} onclick={() => chooseStyle(lastStandardStyle)}><span class="view-as-item-copy"><strong>Standard Chart</strong><small>Candles, bars, line &amp; indicators</small></span>{#if chartStyle !== 'footprint'}<span class="new-tag">ACTIVE</span>{/if}</button><button role="menuitemradio" aria-checked={chartStyle === 'footprint'} class:menu-selected={chartStyle === 'footprint'} onclick={openFootprintFromViewAs}><span class="view-as-item-copy"><strong>Volume Footprint</strong><small>Intrabar bid/ask orderflow &amp; POC</small></span>{#if chartStyle === 'footprint'}<span class="new-tag">ACTIVE</span>{/if}</button><div class="view-as-divider"></div><button role="menuitem" class="view-as-settings-btn" onclick={openFootprintSettingsFromViewAs}><SlidersHorizontal size={12}/><span>Footprint Settings…</span></button></div>{/if}</div><div class="screenshot-picker"><button class="top-icon" aria-label="Chart snapshot" aria-haspopup="menu" aria-expanded={screenshotMenuOpen} title="Chart snapshot" onclick={() => { screenshotError = ''; screenshotMenuOpen = !screenshotMenuOpen; }}><Camera size={14}/></button>{#if screenshotMenuOpen}<div class="screenshot-menu" role="menu" aria-label="Chart snapshot actions"><button role="menuitem" disabled={screenshotBusy} onclick={() => void copyChartImage()}>Copy Image</button><button role="menuitem" disabled={screenshotBusy} onclick={() => void downloadChartImage()}>Download Image</button>{#if screenshotError}<small role="alert">{screenshotError}</small>{/if}</div>{/if}</div><button class="top-icon" aria-label="Chart settings" title="Chart settings" onclick={() => { indicatorsOpen = false; settingsOpen = false; appearanceOpen = !appearanceOpen; }}><Settings2 size={14}/></button>
   </nav>
   <main class="chart-layout" class:pine-open={pineOpen} class:pine-maximized={pineOpen && pineMaximized}>{#if vela && chartArea}{#key activeCellId}<ToolRail chart={vela} groups={drawingGroups} bind:prefs={extras.drawingTools} onClear={clearAllDrawings} onLockAll={setAllDrawingsLocked} onHideAll={setAllDrawingsHidden} modeOff={null} disabled={appearanceOpen || settingsOpen || indicatorsOpen || searchOpen || alertModalOpen}/>{/key}{:else}<aside class="drawing-toolbar" aria-label="Drawing tools"></aside>{/if}
     <section class="chart-area" class:multi-chart={layoutId !== '1'} bind:this={chartArea} role="application" aria-label="Interactive market chart" onpointermove={onReplayPointerMove} onpointerdown={onReplayPointerDown} onpointerup={onReplayPointerUp} onpointercancel={onReplayPointerCancel} onpointerleave={onReplayPointerLeave} style:flex={pineOpen ? `${pineMaximized ? 0 : 100 - pinePanelWidth} 1 0%` : undefined}><div class="chart-plot"><div bind:this={chartHost} class="vela-chart" aria-label="Live DeplyzeView market charts"></div>{#if layoutId === '1' && visibleChartAlertLines.length}<div class="chart-alert-layer" aria-label="Chart price alerts">{#each visibleChartAlertLines as line (line.id)}<div class="chart-alert-pill" class:alert-paused={line.alert.status === 'paused'} class:alert-dragging={draggingAlert?.id === line.id} style={`top:${line.y}px`}><button type="button" class="chart-alert-drag" title="Drag vertically to move alert price, or click to edit" onpointerdown={(e) => startAlertPillDrag(e, line)} onpointermove={moveAlertPillDrag} onpointerup={(e) => endAlertPillDrag(e, line)} onpointercancel={(e) => endAlertPillDrag(e, line)}><Bell size={11}/><strong>{formatAlertPrice(line.alert.price, line.alert.symbol)}</strong><span>{conditionShortLabel(line.alert.condition)}</span></button><button type="button" class="chart-alert-remove" aria-label="Remove alert" title="Remove alert" onclick={() => deleteAlert(line.id)}><X size={10}/></button></div>{/each}</div>{/if}{#if replayState.mode === 'pick' && replayHoverX !== null}<div class="replay-picker-line" style={`left:${replayHoverX}px`}><span>{replayHoverTime ? new Date(replayHoverTime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Drag to select bar'}</span></div><div class="replay-future-dim" style={`left:${replayHoverX}px`}></div>{/if}</div><div class="chart-bottom-controls"><div class="chart-watermark" aria-label={platform.appName}><img src={appIcon} alt="" draggable="false"/><span>{platform.appName}</span></div><button class="reset-chart" aria-label="Fit all" title="Fit all" onclick={() => vela?.setVisibleRangePreset('ALL')}><Undo2 size={14}/></button></div>
@@ -1685,7 +1652,7 @@ import { type Vela, type ChartConfig } from '@luxalgo/vela';
       {#if screenshotNotice}<div class="screenshot-notice" role="status">{screenshotNotice}</div>{/if}
       {#if indicatorsOpen && vela}{#key activeCellId}<IndicatorPicker chart={vela} customScripts={pineScripts} customError={pineError} onCustomAdd={addPine} onCustomEdit={editPine} onCustomDelete={deletePine} close={() => indicatorsOpen = false}/>{/key}{/if}
       {#if appearanceOpen && appearance}<ChartAppearance config={appearance} {extras} {persistenceError} patch={applyAppearance} changeExtras={applyExtras} {chooseStyle} reset={resetAppearance} close={() => appearanceOpen = false}/>{/if}
-      {#if settingsOpen}<div class="settings-scrim" role="presentation" onclick={() => settingsOpen = false}></div><dialog open class="settings-dialog" aria-modal="true" aria-labelledby="settings-title" style={settingsDialogPosition ? `left:${settingsDialogPosition.left}px;top:${settingsDialogPosition.top}px;transform:none` : undefined}><header class="dialog-titlebar" role="toolbar" aria-label="Move settings dialog" tabindex="0" onkeydown={nudgeSettingsDialog} onpointerdown={startSettingsDialogDrag} onpointermove={moveSettingsDialog} onpointerup={endSettingsDialogDrag} onpointercancel={endSettingsDialogDrag}><div><span class="dialog-kicker">CHART SETTINGS</span><h2 id="settings-title">Volume Footprint</h2></div><button class="dialog-close" aria-label="Close settings" onclick={() => settingsOpen = false}><X size={14}/></button></header><nav class="dialog-tabs">{#each tabs as tab}<button class:tab-active={settingsTab === tab} onclick={() => settingsTab = tab}>{tab}</button>{/each}</nav><div class="dialog-content"><div class="dialog-section-label">{settingsTab === 'General' ? 'GENERAL' : settingsTab.toUpperCase()}</div>{#if settingsTab === 'General'}<div class="setting-row"><div class="setting-name"><strong>Unit</strong><small>Volume denomination</small></div><div class="segmented"><button class:segment-active={footprintUnit === 'quote'} onclick={() => chooseUnit('quote')}>{feedHealth?.quoteCurrency ?? 'Quote'}</button><button class:segment-active={footprintUnit === 'coin'} onclick={() => chooseUnit('coin')}>Coin</button></div></div><div class="setting-row"><div class="setting-name"><strong>Ticks per bar</strong><small>Price levels per footprint row</small></div><div class="stepper"><button aria-label="Decrease ticks" onclick={() => changeTicks(tickCount - 1)}>−</button><input type="number" min="1" max="100" bind:value={tickCount} oninput={() => changeTicks(tickCount)}/><span>ticks</span><button aria-label="Increase ticks" onclick={() => changeTicks(tickCount + 1)}>+</button></div></div><div class="setting-row mode-row"><div class="setting-name"><strong>Display mode</strong><small>How trade volume is rendered</small></div><div class="mode-options">{#each modes as item}<button class:mode-active={footprintMode === item.id} onclick={() => chooseMode(item.id)}><span>{item.name}</span><small>{item.hint}</small>{#if footprintMode === item.id}<span class="selected-dot"></span>{/if}</button>{/each}</div></div><div class="data-note"><span class="live-indicator" class:health-error={feedHealth?.status === 'error' || (feedHealth?.gapsDetected ?? 0) > 0}></span><span><strong>{feedHealth?.status === 'live' ? 'Live trade feed' : feedHealth?.status === 'error' ? 'Feed needs attention' : 'Market data service'}</strong><small>{feedHealth ? `${feedHealth.tradesStored.toLocaleString()} stored trades · ${feedHealth.gapDetectionAvailable ? `${feedHealth.gapsDetected} gap(s)` : 'gap detection unavailable'}` : 'Waiting for Rust feed status…'}</small><small>{coverageText()}</small><small>{feedHealth?.historyNote ?? `${venue} public trade history`}</small>{#if feedHealth?.lastError}<small class="feed-error-text">{feedHealth.lastError}</small>{/if}</span></div>{:else}<div class="settings-placeholder"><div class="settings-placeholder-icon"><Settings2 size={17}/></div><strong>{settingsTab} settings</strong><span>Configure {settingsTab.toLowerCase()} visualization for the footprint chart.</span><div class="coming-chip">AVAILABLE IN THIS BUILD</div></div>{/if}</div><footer class="dialog-footer"><span class="footer-hint">Settings apply to the active chart</span><button class="done-button" onclick={() => settingsOpen = false}>Done</button></footer></dialog>{/if}
+      {#if settingsOpen}<FootprintSettingsModal settings={footprintSettings} {venueId} venueLabel={venue} {feedHealth} coverageText={coverageText()} onChange={handleFootprintSettingsChange} onClose={() => (settingsOpen = false)}/>{/if}
     </section>
     {#if pineOpen}<div class="pine-resizer" role="slider" aria-label="Resize chart and Pine Editor" aria-controls="pine-code-editor" aria-orientation="vertical" aria-valuemin="20" aria-valuemax="80" aria-valuenow={Math.round(pinePanelWidth)} aria-valuetext={`${Math.round(pinePanelWidth)}% editor width`} tabindex="0" onpointerdown={startPineResize} onpointermove={movePineResize} onpointerup={endPineResize} onpointercancel={endPineResize} onkeydown={keyPineResize}><span></span></div>{/if}
     <div class="workspace-dock" class:mobile-drawer-open={panelOpen || aiQuantOpen || pineOpen || alertsOpen || calendarOpen || screenerOpen} style:flex={pineOpen ? `${pineMaximized ? 1 : pinePanelWidth} 1 0%` : undefined} use:trackWorkspaceDockWidth>

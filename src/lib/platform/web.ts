@@ -228,7 +228,7 @@ async function loadRemoteCryptoCatalog(): Promise<CachedCatalog> {
 }
 
 const market: MarketFeedAdapter = {
-  supportsFootprint: false,
+  supportsFootprint: true,
   supportsLocalUpload: false,
 
   createDataProviders(): Record<string, () => DataProvider> {
