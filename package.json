@@ -26,6 +26,7 @@
     "@luxalgo/vela": "^0.9.3",
     "@luxalgo/vela-pinets": "^0.3.2",
     "@tauri-apps/api": "^2.8.0",
+    "@vercel/analytics": "^2.0.1",
     "codemirror": "6.0.2",
     "lucide-svelte": "^0.468.0",
     "pinets": "^0.13.1",
